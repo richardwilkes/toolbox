@@ -9,12 +9,7 @@
 
 package bitset
 
-import (
-	"math/bits"
-
-	"github.com/richardwilkes/toolbox/v2/errs"
-	"github.com/richardwilkes/toolbox/v2/xos"
-)
+import "math/bits"
 
 const (
 	addressBitsPerWord = 6
@@ -22,7 +17,8 @@ const (
 	bitIndexMask       = dataBitsPerWord - 1
 )
 
-// BitSet contains a set of bits.
+// BitSet contains a set of bits. Negative indexes do not refer to bits: State reports them as unset, changes to them
+// are ignored, and searches skip over them.
 type BitSet struct {
 	data []uint64
 	set  int
@@ -68,7 +64,9 @@ func (b *BitSet) Count() int {
 
 // State returns the state of the bit at 'index'.
 func (b *BitSet) State(index int) bool {
-	validateBitSetIndex(index)
+	if index < 0 {
+		return false
+	}
 	i := index >> addressBitsPerWord
 	if i >= len(b.data) {
 		return false
@@ -79,7 +77,9 @@ func (b *BitSet) State(index int) bool {
 
 // Set the bit at 'index'.
 func (b *BitSet) Set(index int) {
-	validateBitSetIndex(index)
+	if index < 0 {
+		return
+	}
 	i := index >> addressBitsPerWord
 	b.EnsureCapacity(i + 1)
 	mask := wordMask(index)
@@ -91,11 +91,13 @@ func (b *BitSet) Set(index int) {
 
 // SetRange sets the bits from 'start' to 'end', inclusive.
 func (b *BitSet) SetRange(start, end int) {
-	validateBitSetIndex(start)
-	validateBitSetIndex(end)
 	if start > end {
 		start, end = end, start
 	}
+	if end < 0 {
+		return
+	}
+	start = max(start, 0)
 	i1 := start >> addressBitsPerWord
 	i2 := end >> addressBitsPerWord
 	b.EnsureCapacity(i2 + 1)
@@ -116,7 +118,9 @@ func (b *BitSet) SetRange(start, end int) {
 
 // Clear the bit at 'index'.
 func (b *BitSet) Clear(index int) {
-	validateBitSetIndex(index)
+	if index < 0 {
+		return
+	}
 	i := index >> addressBitsPerWord
 	if i < len(b.data) {
 		mask := wordMask(index)
@@ -129,11 +133,13 @@ func (b *BitSet) Clear(index int) {
 
 // ClearRange clears the bits from 'start' to 'end', inclusive.
 func (b *BitSet) ClearRange(start, end int) {
-	validateBitSetIndex(start)
-	validateBitSetIndex(end)
 	if start > end {
 		start, end = end, start
 	}
+	if end < 0 {
+		return
+	}
+	start = max(start, 0)
 	maximum := len(b.data) - 1
 	i1 := start >> addressBitsPerWord
 	if i1 > maximum {
@@ -161,7 +167,9 @@ func (b *BitSet) ClearRange(start, end int) {
 
 // Flip the bit at 'index'.
 func (b *BitSet) Flip(index int) {
-	validateBitSetIndex(index)
+	if index < 0 {
+		return
+	}
 	i := index >> addressBitsPerWord
 	b.EnsureCapacity(i + 1)
 	mask := wordMask(index)
@@ -175,11 +183,13 @@ func (b *BitSet) Flip(index int) {
 
 // FlipRange flips the bits from 'start' to 'end', inclusive.
 func (b *BitSet) FlipRange(start, end int) {
-	validateBitSetIndex(start)
-	validateBitSetIndex(end)
 	if start > end {
 		start, end = end, start
 	}
+	if end < 0 {
+		return
+	}
+	start = max(start, 0)
 	i1 := start >> addressBitsPerWord
 	i2 := end >> addressBitsPerWord
 	b.EnsureCapacity(i2 + 1)
@@ -241,7 +251,9 @@ func (b *BitSet) LastSet() int {
 
 // PreviousSet returns the index of the last set bit at or before 'start', or -1 if there is none.
 func (b *BitSet) PreviousSet(start int) int {
-	validateBitSetIndex(start)
+	if start < 0 {
+		return -1
+	}
 	i := start >> addressBitsPerWord
 	firstBit := start & bitIndexMask
 	if maximum := len(b.data) - 1; i > maximum {
@@ -261,7 +273,7 @@ func (b *BitSet) PreviousSet(start int) int {
 
 // NextSet returns the index of the first set bit at or after 'start', or -1 if there is none.
 func (b *BitSet) NextSet(start int) int {
-	validateBitSetIndex(start)
+	start = max(start, 0)
 	i := start >> addressBitsPerWord
 	mask := ^uint64(0) << uint(start&bitIndexMask)
 	maximum := len(b.data)
@@ -277,7 +289,9 @@ func (b *BitSet) NextSet(start int) int {
 
 // PreviousClear returns the index of the last clear bit at or before 'start', or -1 if there is none.
 func (b *BitSet) PreviousClear(start int) int {
-	validateBitSetIndex(start)
+	if start < 0 {
+		return -1
+	}
 	i := start >> addressBitsPerWord
 	if i > len(b.data)-1 {
 		return start
@@ -295,7 +309,7 @@ func (b *BitSet) PreviousClear(start int) int {
 
 // NextClear returns the index of the first clear bit at or after 'start'.
 func (b *BitSet) NextClear(start int) int {
-	validateBitSetIndex(start)
+	start = max(start, 0)
 	i := start >> addressBitsPerWord
 	mask := ^uint64(0) << uint(start&bitIndexMask)
 	maximum := len(b.data)
@@ -368,10 +382,4 @@ func (b *BitSet) Reset() {
 
 func wordMask(index int) uint64 {
 	return uint64(1) << uint(index&bitIndexMask)
-}
-
-func validateBitSetIndex(index int) {
-	if index < 0 {
-		xos.ExitWithErr(errs.Newf("Index must be positive (was %d)\n", index))
-	}
 }

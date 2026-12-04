@@ -95,6 +95,33 @@ func TestBitSet(t *testing.T) {
 	c.Equal(-1, bs.NextSet(301))
 }
 
+func TestBitSetNegativeIndexes(t *testing.T) {
+	c := check.New(t)
+	var bs BitSet
+	bs.Set(-1)
+	bs.Flip(-1)
+	bs.SetRange(-10, -1)
+	bs.FlipRange(-1, -10)
+	c.Nil(bs.data, "changes to negative indexes must not allocate storage")
+	checkBitSetContents(c, &bs, "changes to negative indexes only")
+	c.False(bs.State(-1))
+
+	bs.SetRange(-5, 2)
+	checkBitSetContents(c, &bs, "SetRange starting below 0", 0, 1, 2)
+	bs.FlipRange(1, -5)
+	checkBitSetContents(c, &bs, "FlipRange starting below 0", 2)
+	bs.Set(0)
+	bs.Clear(-1)
+	bs.ClearRange(-10, -1)
+	checkBitSetContents(c, &bs, "clears of negative indexes only", 0, 2)
+	c.Equal(-1, bs.PreviousSet(-1))
+	c.Equal(-1, bs.PreviousClear(-1))
+	c.Equal(0, bs.NextSet(-1))
+	c.Equal(1, bs.NextClear(-1))
+	bs.ClearRange(-5, 0)
+	checkBitSetContents(c, &bs, "ClearRange starting below 0", 2)
+}
+
 // TestBitSetClearRangeBruteForce checks ClearRange against a per-bit reference across many start/end pairs, including
 // ranges that extend well past the allocated storage.
 func TestBitSetClearRangeBruteForce(t *testing.T) {
