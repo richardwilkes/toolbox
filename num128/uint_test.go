@@ -12,12 +12,18 @@ package num128_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 	"math/rand"
+	"runtime"
 	"strconv"
+	"strings"
 	"testing"
+	"testing/iotest"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
@@ -285,6 +291,11 @@ func TestUint128Json(t *testing.T) {
 		c.NoError(json.Unmarshal(data, &out), "index %d", i)
 		c.Equal(in, out, "index %d", i)
 	}
+
+	// A JSON null leaves the value unchanged.
+	holder := struct{ U num128.Uint }{U: num128.UintFrom64(5)}
+	c.NoError(json.Unmarshal([]byte(`{"U":null}`), &holder))
+	c.Equal(num128.UintFrom64(5), holder.U)
 }
 
 func TestUint128Yaml(t *testing.T) {
@@ -343,6 +354,10 @@ func TestUintFromString(t *testing.T) {
 		{"0X20", num128.UintFrom64(32)},
 		{"0xff", num128.UintFrom64(255)},
 		{"0XFF", num128.UintFrom64(255)},
+		{"0xDEADBEEFDEADBEEFDEADBEEFDEADBEEF", num128.UintFromComponents(0xDEADBEEFDEADBEEF, 0xDEADBEEFDEADBEEF)},
+		{"0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE", num128.UintFromComponents(math.MaxUint64, math.MaxUint64-1)},
+		{"1e28", num128.UintFromComponents(0x204FCE5E, 0x3E25026110000000)},
+		{"-0", num128.Uint{}},
 	}
 
 	for i, tc := range cases {
@@ -372,7 +387,6 @@ func TestUintFromString(t *testing.T) {
 		"0x", // incomplete hex
 		"0b", // incomplete binary
 		"0xGHI",
-		// "-1" is absent: it parses successfully and UintFromBigInt maps negative values to zero (see below).
 	}
 
 	for i, input := range invalidInputs {
@@ -380,9 +394,35 @@ func TestUintFromString(t *testing.T) {
 		c.HasError(err, "index %d", i)
 	}
 
-	negResult, err := num128.UintFromString("-1")
-	c.NoError(err)                    // Parsing succeeds
-	c.Equal(num128.Uint{}, negResult) // But returns zero value
+	// A long input is abbreviated in the error on a rune boundary.
+	_, err = num128.UintFromString("a" + strings.Repeat("é", 100))
+	c.True(utf8.ValidString(err.Error()), "%q", err)
+
+	// Out-of-range input returns an error along with the saturated bound.
+	for i, tc := range []struct {
+		input    string
+		expected num128.Uint
+	}{
+		{"-1", num128.Uint{}},
+		{maxUint128PlusOneAsStr, num128.MaxUint},
+		{"1e39", num128.MaxUint},
+	} {
+		result, err = num128.UintFromString(tc.input)
+		c.HasError(err, "index %d", i)
+		c.Equal(tc.expected, result, "index %d", i)
+	}
+}
+
+func TestUintFromStringAllocationIsBounded(t *testing.T) {
+	c := check.New(t)
+	for i, input := range []string{"1e646456992", strings.Repeat("9", 1<<20), strings.Repeat("9", 1<<20) + "e1"} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, _ = num128.UintFromString(input) //nolint:errcheck // Only the allocation matters here
+		runtime.ReadMemStats(&after)
+		allocated := after.TotalAlloc - before.TotalAlloc
+		c.True(allocated < 64<<10, "index %d: %d bytes allocated", i, allocated)
+	}
 }
 
 func TestUintFromStringNoCheck(t *testing.T) {
@@ -453,9 +493,7 @@ func TestAsBigFloat(t *testing.T) {
 	}
 
 	for i, tc := range testCases {
-		result := tc.AsBigFloat()
-		expected := new(big.Float).SetInt(tc.AsBigInt())
-		c.Equal(expected.String(), result.String(), "index %d", i)
+		c.Equal(tc.String(), tc.AsBigFloat().Text('f', 0), "index %d", i)
 	}
 }
 
@@ -935,6 +973,29 @@ func TestUintFormatAndScan(t *testing.T) {
 	c.NoError(err)
 	c.Equal(1, n)
 	c.Equal(num128.MaxUint, bigScanned)
+
+	n, err = fmt.Sscanf("10", "%x", &scanned)
+	c.NoError(err)
+	c.Equal(1, n)
+	c.Equal(num128.UintFrom64(16), scanned)
+
+	var first, second num128.Uint
+	n, err = fmt.Sscanf("(12,34)", "(%v,%v)", &first, &second)
+	c.NoError(err)
+	c.Equal(2, n)
+	c.Equal(num128.UintFrom64(12), first)
+	c.Equal(num128.UintFrom64(34), second)
+
+	boom := errors.New("boom")
+	n, err = fmt.Fscan(io.MultiReader(strings.NewReader("12"), iotest.ErrReader(boom)), &scanned)
+	c.True(errors.Is(err, boom), "n=%d, err=%v", n, err)
+
+	c.Equal("{N:5 U:5}", fmt.Sprintf("%+v", struct {
+		N int
+		U num128.Uint
+	}{5, num128.UintFrom64(5)}))
+	c.Equal("+42", fmt.Sprintf("%+d", u))
+	c.Equal("%!q(num128.Uint=42)", fmt.Sprintf("%q", u))
 }
 
 func TestUintTextMarshaling(t *testing.T) {

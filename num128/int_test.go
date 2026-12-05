@@ -436,6 +436,11 @@ func TestInt128Json(t *testing.T) {
 		c.NoError(json.Unmarshal(data, &out), "index %d", i)
 		c.Equal(in, out, "index %d", i)
 	}
+
+	// A JSON null leaves the value unchanged.
+	holder := struct{ I num128.Int }{I: num128.IntFrom64(-5)}
+	c.NoError(json.Unmarshal([]byte(`{"I":null}`), &holder))
+	c.Equal(num128.IntFrom64(-5), holder.I)
 }
 
 func TestInt128Yaml(t *testing.T) {
@@ -526,6 +531,8 @@ func TestIntFromString(t *testing.T) {
 		{"-0b1010", num128.IntFrom64(-10)},                        // negative binary
 		{"010", num128.IntFrom64(8)},                              // octal
 		{"-010", num128.IntFrom64(-8)},                            // negative octal
+		{maxInt128AsStr, num128.MaxInt},
+		{minInt128AsStr, num128.MinInt},
 	}
 
 	for i, tc := range cases {
@@ -558,6 +565,19 @@ func TestIntFromString(t *testing.T) {
 	for i, input := range invalidInputs {
 		_, err = num128.IntFromString(input)
 		c.HasError(err, "index %d", i)
+	}
+
+	// Out-of-range input returns an error along with the saturated bound.
+	for i, tc := range []struct {
+		input    string
+		expected num128.Int
+	}{
+		{maxInt128PlusOneAsStr, num128.MaxInt},
+		{minInt128MinusOneAsStr, num128.MinInt},
+	} {
+		result, err = num128.IntFromString(tc.input)
+		c.HasError(err, "index %d", i)
+		c.Equal(tc.expected, result, "index %d", i)
 	}
 }
 
@@ -633,9 +653,7 @@ func TestIntAsBigFloat(t *testing.T) {
 	}
 
 	for i, tc := range testCases {
-		result := tc.AsBigFloat()
-		expected := new(big.Float).SetInt(tc.AsBigInt())
-		c.Equal(expected.String(), result.String(), "index %d", i)
+		c.Equal(tc.String(), tc.AsBigFloat().Text('f', 0), "index %d", i)
 	}
 }
 
@@ -854,6 +872,9 @@ func TestIntStringFormatting(t *testing.T) {
 
 	valNeg := num128.IntFrom64(-42)
 	c.Equal("-42", fmt.Sprintf("%d", valNeg))
+
+	c.Equal("{I:42}", fmt.Sprintf("%+v", struct{ I num128.Int }{val}))
+	c.Equal("%!q(num128.Int=42)", fmt.Sprintf("%q", val))
 }
 
 func TestIntScan(t *testing.T) {
@@ -869,6 +890,11 @@ func TestIntScan(t *testing.T) {
 	c.NoError(err)
 	c.Equal(1, n)
 	c.Equal(num128.IntFrom64(-42), val)
+
+	n, err = fmt.Sscanf("-ff", "%x", &val)
+	c.NoError(err)
+	c.Equal(1, n)
+	c.Equal(num128.IntFrom64(-255), val)
 
 	_, err = fmt.Sscanf("invalid", "%v", &val)
 	c.HasError(err)

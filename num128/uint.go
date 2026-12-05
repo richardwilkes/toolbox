@@ -12,11 +12,13 @@ package num128
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 	"math/bits"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/richardwilkes/toolbox/v2/errs"
 )
@@ -113,40 +115,196 @@ func UintFromBigInt(v *big.Int) Uint {
 	}
 }
 
-// UintFromString creates a Uint from a string.
+// UintFromString creates a Uint from a string, which may have a sign, a base prefix and '_' separators, as
+// big.Int.SetString accepts with base 0, or be a decimal number with an exponent, such as 1.5e3, whose value is
+// integral. An out-of-range value returns an error along with the nearest bound, 0 or MaxUint.
 func UintFromString(s string) (Uint, error) {
-	b, err := parseToBigInt(s)
-	if err != nil {
-		return Uint{}, err
-	}
-	return UintFromBigInt(b), nil
+	return parseUint(s, 0)
 }
 
-func parseToBigInt(s string) (*big.Int, error) {
-	var b *big.Int
+func parseUint(s string, base int) (Uint, error) {
+	mag, neg, overflow, err := parse(s, base)
+	switch {
+	case err != nil:
+		return Uint{}, err
+	case neg && !mag.IsZero():
+		return Uint{}, errOutOfRange(s)
+	case overflow:
+		return MaxUint, errOutOfRange(s)
+	default:
+		return mag, nil
+	}
+}
+
+// parse returns the magnitude and sign of the integer in s. With base 0, s is read as UintFromString describes;
+// otherwise, it holds only an optional sign and digits in base. On overflow, the magnitude is MaxUint. The work done is
+// linear in len(s), whatever the magnitude.
+func parse(s string, base int) (mag Uint, neg, overflow bool, err error) {
+	t := s
+	if t != "" && (t[0] == '+' || t[0] == '-') {
+		neg = t[0] == '-'
+		t = t[1:]
+	}
 	var ok bool
-	if strings.ContainsAny(s, "Ee") {
-		// Input with an exponent is parsed as a big.Float and accepted only if it is integral.
-		var f *big.Float
-		f, ok = new(big.Float).SetString(s)
-		if ok && !f.IsInt() {
-			ok = false
-		}
-		if ok {
-			b, _ = f.Int(nil)
-		}
+	if i := strings.IndexAny(t, "eE"); i >= 0 && base == 0 && !hasBasePrefix(t) {
+		mag, overflow, ok = parseExponent(t[:i], t[i+1:])
 	} else {
-		b, ok = new(big.Int).SetString(s, 0)
+		mag, overflow, ok = parseDigits(t, base)
 	}
 	if !ok {
-		return nil, errs.Newf("invalid input: %s", s)
+		return Uint{}, false, false, errs.Newf("invalid input: %s", abbreviate(s))
 	}
-	return b, nil
+	return mag, neg, overflow, nil
 }
 
-// UintFromStringNoCheck is like UintFromString, but returns 0 for invalid input.
+func hasBasePrefix(s string) bool {
+	return len(s) > 1 && s[0] == '0' && strings.IndexByte("bBoOxX", s[1]) >= 0
+}
+
+// parseDigits parses unsigned digits in base. With base 0, the base is selected by a prefix as big.Int.SetString does,
+// and '_' may separate digits or follow a prefix.
+func parseDigits(s string, base int) (mag Uint, overflow, ok bool) {
+	separators := base == 0
+	sepAllowed := false
+	if base == 0 {
+		base = 10
+		if len(s) > 1 && s[0] == '0' {
+			sepAllowed = true
+			switch s[1] {
+			case 'b', 'B':
+				base, s = 2, s[2:]
+			case 'o', 'O':
+				base, s = 8, s[2:]
+			case 'x', 'X':
+				base, s = 16, s[2:]
+			default:
+				base = 8
+			}
+		}
+	}
+	var digits int
+	for i := range len(s) {
+		if s[i] == '_' {
+			if !separators || !sepAllowed {
+				return Uint{}, false, false
+			}
+			sepAllowed = false
+			continue
+		}
+		d := digitValue(s[i])
+		if d >= uint64(base) {
+			return Uint{}, false, false
+		}
+		sepAllowed = true
+		digits++
+		if !overflow {
+			mag, overflow = mag.mulAdd64(uint64(base), d)
+		}
+	}
+	if overflow {
+		mag = MaxUint
+	}
+	return mag, overflow, digits > 0 && sepAllowed
+}
+
+// parseExponent parses mantissa×10^exponent, where mantissa holds decimal digits with an optional '.'. It accepts only
+// an integral value.
+func parseExponent(mantissa, exponent string) (mag Uint, overflow, ok bool) {
+	intPart, fracPart, _ := strings.Cut(mantissa, ".")
+	// ParseInt reports a range error without checking the characters after the overflow, so check the exponent first.
+	if (intPart == "" && fracPart == "") || !isDecimal(intPart) || !isDecimal(fracPart) ||
+		!isDecimal(strings.TrimLeft(exponent, "+-")) {
+		return Uint{}, false, false
+	}
+	exp, err := strconv.ParseInt(exponent, 10, 64)
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return Uint{}, false, false
+	}
+	// Clamping leaves the outcome unchanged but keeps the arithmetic below from overflowing.
+	scale := min(max(exp, -1<<62), 1<<62)
+	// Drop trailing zeros so that the value is integral exactly when scale ends up non-negative.
+	frac := strings.TrimRight(fracPart, "0")
+	digits := intPart
+	if frac == "" {
+		digits = strings.TrimRight(intPart, "0")
+		scale += int64(len(intPart) - len(digits))
+	} else {
+		scale -= int64(len(frac))
+	}
+	for _, part := range [2]string{digits, frac} {
+		for i := 0; i < len(part) && !overflow; i++ {
+			mag, overflow = mag.mulAdd64(10, uint64(part[i]-'0'))
+		}
+	}
+	switch {
+	case mag.IsZero() && !overflow:
+		return Uint{}, false, true
+	case scale < 0:
+		return Uint{}, false, false
+	}
+	// A non-zero value overflows after at most 39 iterations.
+	for ; scale > 0 && !overflow; scale-- {
+		mag, overflow = mag.mulAdd64(10, 0)
+	}
+	if overflow {
+		mag = MaxUint
+	}
+	return mag, overflow, true
+}
+
+func isDecimal(s string) bool {
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func digitValue(c byte) uint64 {
+	switch {
+	case '0' <= c && c <= '9':
+		return uint64(c - '0')
+	case 'a' <= c && c <= 'z':
+		return uint64(c-'a') + 10
+	case 'A' <= c && c <= 'Z':
+		return uint64(c-'A') + 10
+	default:
+		return math.MaxUint64
+	}
+}
+
+// mulAdd64 returns u*m + a and whether that overflowed.
+func (u Uint) mulAdd64(m, a uint64) (Uint, bool) {
+	hi, lo := bits.Mul64(u.lo, m)
+	carry, hiProduct := bits.Mul64(u.hi, m)
+	hi, c1 := bits.Add64(hi, hiProduct, 0)
+	lo, c2 := bits.Add64(lo, a, 0)
+	hi, c3 := bits.Add64(hi, 0, c2)
+	return Uint{hi: hi, lo: lo}, carry|c1|c3 != 0
+}
+
+func errOutOfRange(s string) error {
+	return errs.Newf("value out of range: %s", abbreviate(s))
+}
+
+// abbreviate shortens s for an error message, so that a huge input is not repeated in full.
+func abbreviate(s string) string {
+	const maxLen = 64
+	if len(s) <= maxLen {
+		return s
+	}
+	n := maxLen
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "..."
+}
+
+// UintFromStringNoCheck is like UintFromString, but returns 0 for malformed input and the nearest bound for
+// out-of-range input.
 func UintFromStringNoCheck(s string) Uint {
-	out, _ := UintFromString(s) //nolint:errcheck // Failure results in 0
+	out, _ := UintFromString(s) //nolint:errcheck // The value returned alongside an error is the intended result
 	return out
 }
 
@@ -624,11 +782,6 @@ func (u Uint) Div64(n uint64) Uint {
 	if nLeading0+nTrailing0 == 127 { // Only one bit set in divisor, so use right shift
 		return u.RightShift(nTrailing0)
 	}
-	if cmp := u.Cmp64(n); cmp < 0 {
-		return Uint{} // nothing but remainder
-	} else if cmp == 0 { // division by same value
-		return Uint{lo: 1}
-	}
 	uLeading0 := u.LeadingZeros()
 	if nLeading0-uLeading0 > divBinaryShiftThreshold {
 		if u.hi < n {
@@ -708,12 +861,6 @@ func (u Uint) DivMod64(n uint64) (q, r Uint) {
 		r = u.And64(n - 1)
 		return q, r
 	}
-	if cmp := u.Cmp64(n); cmp < 0 {
-		return q, u // nothing but remainder
-	} else if cmp == 0 { // division by same value
-		q.lo = 1
-		return q, r
-	}
 	uLeading0 := u.LeadingZeros()
 	if nLeading0-uLeading0 > divBinaryShiftThreshold {
 		if u.hi < n {
@@ -785,11 +932,6 @@ func (u Uint) Mod64(n uint64) Uint {
 	if nLeading0+nTrailing0 == 127 { // Only one bit set in divisor, so use right shift
 		return u.And64(n - 1)
 	}
-	if cmp := u.Cmp64(n); cmp < 0 {
-		return u // nothing but remainder
-	} else if cmp == 0 { // division by same value
-		return Uint{}
-	}
 	uLeading0 := u.LeadingZeros()
 	if nLeading0-uLeading0 > divBinaryShiftThreshold {
 		if u.hi >= n {
@@ -858,7 +1000,7 @@ func (u Uint) divmod128by128(n Uint, nHiLeading0, nLoLeading0 uint) (q, r Uint) 
 		r.hi = 0
 		return q, r
 	}
-	q.lo, _ = u.RightShift(1).divmod128by64(n.LeftShift(nHiLeading0).hi, nLoLeading0)
+	q.lo, _ = u.RightShift(1).divmod128by64(n.LeftShift(nHiLeading0).hi, 0) // the shifted divisor is normalized
 	q.lo >>= 63 - nHiLeading0
 	if q.lo != 0 {
 		q.lo--
@@ -902,23 +1044,115 @@ func (u Uint) String() string {
 	return u.AsBigInt().String()
 }
 
-// Format implements fmt.Formatter.
+// Format implements fmt.Formatter, accepting the verbs big.Int.Format does. As for Go's integer types, %+v adds no
+// sign.
 func (u Uint) Format(s fmt.State, c rune) {
-	u.AsBigInt().Format(s, c)
+	formatBig(s, c, u.AsBigInt(), "num128.Uint")
 }
 
-// Scan implements fmt.Scanner.
-func (u *Uint) Scan(state fmt.ScanState, _ rune) error {
-	t, err := state.Token(true, nil)
+// formatBig formats b as big.Int.Format does, except that %+v adds no sign and an unsupported verb is reported with
+// typeName.
+func formatBig(s fmt.State, verb rune, b *big.Int, typeName string) {
+	switch verb {
+	case 'b', 'o', 'O', 'd', 's', 'x', 'X':
+	case 'v':
+		s = noPlusState{State: s}
+	default:
+		fmt.Fprintf(s, "%%!%c(%s=%s)", verb, typeName, b.String())
+		return
+	}
+	b.Format(s, verb)
+}
+
+// noPlusState hides the '+' flag, which for %v asks for struct field names rather than a sign.
+type noPlusState struct {
+	fmt.State
+}
+
+// Flag implements fmt.State.
+func (s noPlusState) Flag(c int) bool {
+	return c != '+' && s.State.Flag(c)
+}
+
+// Scan implements fmt.Scanner. The verbs b, o, d, x and X read digits in that base, while s and v also accept a base
+// prefix and '_' separators. Scanning stops at the first character that cannot continue the number.
+func (u *Uint) Scan(state fmt.ScanState, verb rune) error {
+	token, base, err := scanToken(state, verb)
 	if err != nil {
-		return errs.Wrap(err)
+		return err
 	}
 	var v Uint
-	if v, err = UintFromString(string(t)); err != nil {
-		return errs.Wrap(err)
+	if v, err = parseUint(token, base); err != nil {
+		return err
 	}
 	*u = v
 	return nil
+}
+
+// scanToken reads the longest run of input that can form an optionally signed integer in the base verb selects, as
+// big.Int.Scan does. It returns the base to parse the token with, which is 0 when a base prefix may be present.
+func scanToken(state fmt.ScanState, verb rune) (token string, base int, err error) {
+	switch verb {
+	case 'b':
+		base = 2
+	case 'o':
+		base = 8
+	case 'd':
+		base = 10
+	case 'x', 'X':
+		base = 16
+	case 's', 'v':
+	default:
+		return "", 0, errs.Newf("invalid verb: %c", verb)
+	}
+	state.SkipSpace()
+	var buf []byte
+	var readErr error
+	accept := func(chars string) bool {
+		if readErr != nil {
+			return false
+		}
+		var r rune
+		if r, _, readErr = state.ReadRune(); readErr != nil {
+			return false
+		}
+		if !strings.ContainsRune(chars, r) {
+			_ = state.UnreadRune() //nolint:errcheck // Only fails when there is no rune to unread
+			return false
+		}
+		buf = append(buf, byte(r))
+		return true
+	}
+	accept("+-")
+	digitBase := base
+	if base == 0 {
+		digitBase = 10
+		if accept("0") {
+			switch {
+			case accept("bB"):
+				digitBase = 2
+			case accept("oO"):
+				digitBase = 8
+			case accept("xX"):
+				digitBase = 16
+			default:
+				digitBase = 8
+			}
+		}
+	}
+	digits := "0123456789abcdef"[:digitBase]
+	if digitBase == 16 {
+		digits += "ABCDEF"
+	}
+	if base == 0 {
+		digits += "_"
+	}
+	for accept(digits) {
+	}
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return "", 0, errs.Wrap(readErr)
+	}
+	return string(buf), base, nil
 }
 
 // MarshalText implements encoding.TextMarshaler.
@@ -957,8 +1191,11 @@ func (u Uint) MarshalJSON() ([]byte, error) {
 	return []byte(u.String()), nil
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
+// UnmarshalJSON implements json.Unmarshaler. A JSON null leaves the value unchanged.
 func (u *Uint) UnmarshalJSON(in []byte) error {
+	if string(in) == "null" {
+		return nil
+	}
 	v, err := UintFromString(string(in))
 	if err != nil {
 		return err

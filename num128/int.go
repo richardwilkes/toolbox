@@ -15,8 +15,6 @@ import (
 	"math/big"
 	"math/bits"
 	"strconv"
-
-	"github.com/richardwilkes/toolbox/v2/errs"
 )
 
 const (
@@ -124,18 +122,33 @@ func IntFromBigInt(v *big.Int) Int {
 	return MinInt
 }
 
-// IntFromString creates an Int from a string.
+// IntFromString creates an Int from a string, accepting the same syntax as UintFromString. An out-of-range value
+// returns an error along with the nearest bound, MinInt or MaxInt.
 func IntFromString(s string) (Int, error) {
-	b, err := parseToBigInt(s)
-	if err != nil {
-		return Int{}, err
-	}
-	return IntFromBigInt(b), nil
+	return parseInt(s, 0)
 }
 
-// IntFromStringNoCheck is like IntFromString, but returns 0 for invalid input.
+func parseInt(s string, base int) (Int, error) {
+	mag, neg, overflow, err := parse(s, base)
+	switch {
+	case err != nil:
+		return Int{}, err
+	case neg:
+		if overflow || mag.GreaterThan(minIntAsAbsUint) {
+			return MinInt, errOutOfRange(s)
+		}
+		return mag.AsInt().Neg(), nil // A magnitude of 2^127 becomes MinInt, which Neg returns unchanged
+	case overflow || mag.GreaterThan(maxIntAsUint):
+		return MaxInt, errOutOfRange(s)
+	default:
+		return mag.AsInt(), nil
+	}
+}
+
+// IntFromStringNoCheck is like IntFromString, but returns 0 for malformed input and the nearest bound for out-of-range
+// input.
 func IntFromStringNoCheck(s string) Int {
-	i, _ := IntFromString(s) //nolint:errcheck // Failure results in 0
+	i, _ := IntFromString(s) //nolint:errcheck // The value returned alongside an error is the intended result
 	return i
 }
 
@@ -290,7 +303,7 @@ func (i Int) Sign() int {
 	}
 }
 
-// Neg returns -i.
+// Neg returns -i, except that MinInt, which has no positive counterpart, is returned unchanged.
 func (i Int) Neg() Int {
 	switch {
 	case i.hi|i.lo == 0 || i == MinInt:
@@ -312,7 +325,8 @@ func (i Int) Neg() Int {
 	}
 }
 
-// Abs returns the absolute value of i as an Int.
+// Abs returns the absolute value of i as an Int, except that MinInt, which has no positive counterpart, is returned
+// unchanged. Use AbsUint for a magnitude that is never negative.
 func (i Int) Abs() Int {
 	if i.hi&signBit != 0 {
 		i.hi = ^i.hi
@@ -327,9 +341,6 @@ func (i Int) Abs() Int {
 // AbsUint returns the absolute value of i as a Uint.
 func (i Int) AbsUint() Uint {
 	v := Uint(i)
-	if i == MinInt {
-		return v
-	}
 	if i.hi&signBit != 0 {
 		v.hi = ^i.hi
 		v.lo = ^(i.lo - 1)
@@ -624,20 +635,20 @@ func (i Int) String() string {
 	return i.AsBigInt().String()
 }
 
-// Format implements fmt.Formatter.
+// Format implements fmt.Formatter, accepting the same verbs as Uint.Format.
 func (i Int) Format(s fmt.State, c rune) {
-	i.AsBigInt().Format(s, c)
+	formatBig(s, c, i.AsBigInt(), "num128.Int")
 }
 
-// Scan implements fmt.Scanner.
-func (i *Int) Scan(state fmt.ScanState, _ rune) error {
-	t, err := state.Token(true, nil)
+// Scan implements fmt.Scanner, accepting the same verbs and syntax as Uint.Scan.
+func (i *Int) Scan(state fmt.ScanState, verb rune) error {
+	token, base, err := scanToken(state, verb)
 	if err != nil {
-		return errs.Wrap(err)
+		return err
 	}
 	var v Int
-	if v, err = IntFromString(string(t)); err != nil {
-		return errs.Wrap(err)
+	if v, err = parseInt(token, base); err != nil {
+		return err
 	}
 	*i = v
 	return nil
@@ -676,8 +687,11 @@ func (i Int) MarshalJSON() ([]byte, error) {
 	return []byte(i.String()), nil
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
+// UnmarshalJSON implements json.Unmarshaler. A JSON null leaves the value unchanged.
 func (i *Int) UnmarshalJSON(in []byte) error {
+	if string(in) == "null" {
+		return nil
+	}
 	v, err := IntFromString(string(in))
 	if err != nil {
 		return err
