@@ -69,33 +69,69 @@ func (t *Tree[K, V]) Dump() {
 }
 
 // Traverse the tree in order, calling visitorFunc for each node. Traversal stops if visitorFunc returns false.
+// visitorFunc may modify the tree: nodes removed before they are reached are not visited, while inserted nodes may or
+// may not be.
 func (t *Tree[K, V]) Traverse(visitorFunc func(key K, value V) bool) {
-	t.root.traverse(visitorFunc)
+	t.walk(t.root.leftmost(), false, visitorFunc)
 }
 
 // TraverseStartingAt calls visitorFunc, in order, for each node whose key is equal to or greater than key. Traversal
-// stops if visitorFunc returns false.
+// stops if visitorFunc returns false. visitorFunc may modify the tree: nodes removed before they are reached are not
+// visited, while inserted nodes may or may not be.
 func (t *Tree[K, V]) TraverseStartingAt(key K, visitorFunc func(key K, value V) bool) {
-	t.root.traverseEqualOrGreater(t.compare, key, visitorFunc)
+	t.walk(t.root.ceiling(t.compare, key), false, visitorFunc)
 }
 
 // ReverseTraverse traverses the tree in reverse order, calling visitorFunc for each node. Traversal stops if
-// visitorFunc returns false.
+// visitorFunc returns false. visitorFunc may modify the tree: nodes removed before they are reached are not visited,
+// while inserted nodes may or may not be.
 func (t *Tree[K, V]) ReverseTraverse(visitorFunc func(key K, value V) bool) {
-	t.root.reverseTraverse(visitorFunc)
+	t.walk(t.root.rightmost(), true, visitorFunc)
 }
 
 // ReverseTraverseStartingAt calls visitorFunc, in reverse order, for each node whose key is equal to or less than
-// key. Traversal stops if visitorFunc returns false.
+// key. Traversal stops if visitorFunc returns false. visitorFunc may modify the tree: nodes removed before they are
+// reached are not visited, while inserted nodes may or may not be.
 func (t *Tree[K, V]) ReverseTraverseStartingAt(key K, visitorFunc func(key K, value V) bool) {
-	t.root.traverseEqualOrLess(t.compare, key, visitorFunc)
+	t.walk(t.root.floor(t.compare, key, true), true, visitorFunc)
+}
+
+// walk calls visitorFunc for n and each node after it, in reverse order if reverse is true, until visitorFunc returns
+// false.
+func (t *Tree[K, V]) walk(n *node[K, V], reverse bool, visitorFunc func(key K, value V) bool) {
+	for n != nil {
+		next := n.step(reverse)
+		if !visitorFunc(n.key, n.value) {
+			return
+		}
+		if next != nil && !t.contains(next) {
+			// visitorFunc removed next, so find what now follows n.
+			switch {
+			case t.contains(n):
+				next = n.step(reverse)
+			case reverse:
+				// Remove takes the first node with a matching key, so any others with n's key follow it and have been
+				// passed.
+				next = t.root.floor(t.compare, n.key, false)
+			default:
+				// Remove takes the first node with a matching key, so any others with n's key follow it and have yet
+				// to be reached.
+				next = t.root.ceiling(t.compare, n.key)
+			}
+		}
+		n = next
+	}
+}
+
+// contains returns true if n has not been removed from the tree.
+func (t *Tree[K, V]) contains(n *node[K, V]) bool {
+	return n.parent != nil || t.root == n
 }
 
 // Insert a node into the tree.
 func (t *Tree[K, V]) Insert(key K, value V) {
 	n := &node[K, V]{key: key, value: value}
 	cur := t.root
-	n.parent = t.root
 	for cur != nil {
 		n.parent = cur
 		if t.compare(key, cur.key) < 0 {
@@ -214,123 +250,128 @@ func (t *Tree[K, V]) Remove(key K) {
 	if n == nil {
 		return
 	}
-	splice := n
 	if n.left != nil && n.right != nil {
-		splice = n.right
-		for splice.left != nil {
-			splice = splice.left
-		}
+		// Swap places with the successor, rather than swapping keys and values, so that a traversal holding either node
+		// still holds the same key and value.
+		t.swapWithSuccessor(n)
 	}
-	var child *node[K, V]
-	if splice.left != nil {
-		child = splice.left
-	} else {
-		child = splice.right
+	child := n.left
+	if child == nil {
+		child = n.right
 	}
+	if child == nil && n.black {
+		// Rebalance with n standing in for the empty leaf it leaves behind.
+		t.recolor(n)
+	}
+	parent := n.parent
 	if child != nil {
-		child.parent = splice.parent
+		child.parent = parent
+		if n.black {
+			child.black = true
+		}
 	}
-	if splice.parent != nil {
-		left := false
-		parent := splice.parent
-		if splice == parent.left {
-			parent.left = child
-			left = true
-		} else {
-			parent.right = child
-		}
-		if splice != n {
-			n.key, splice.key = splice.key, n.key
-			n.value, splice.value = splice.value, n.value
-		}
-		if splice.black {
-			if child != nil {
-				t.recolor(child)
-			} else {
-				child = splice
-				child.parent = parent
-				child.left = nil
-				child.right = nil
-				if left {
-					parent.left = child
-				} else {
-					parent.right = child
-				}
-				t.recolor(child)
-				if left {
-					parent.left = nil
-				} else {
-					parent.right = nil
-				}
-			}
-		}
-	} else {
+	switch {
+	case parent == nil:
 		t.root = child
+	case parent.left == n:
+		parent.left = child
+	default:
+		parent.right = child
 	}
+	n.parent = nil
+	n.left = nil
+	n.right = nil
 	if t.root != nil {
 		t.root.black = true
 	}
 	t.count--
 }
 
+// swapWithSuccessor exchanges the positions and colors of n, which must have two children, and its successor.
+func (t *Tree[K, V]) swapWithSuccessor(n *node[K, V]) {
+	s := n.right.leftmost()
+	parent, left, right, sParent, sRight := n.parent, n.left, n.right, s.parent, s.right
+	switch {
+	case parent == nil:
+		t.root = s
+	case parent.left == n:
+		parent.left = s
+	default:
+		parent.right = s
+	}
+	s.parent = parent
+	s.left = left
+	left.parent = s
+	if sParent == n {
+		s.right = n
+		n.parent = s
+	} else {
+		s.right = right
+		right.parent = s
+		sParent.left = n
+		n.parent = sParent
+	}
+	n.left = nil
+	n.right = sRight
+	if sRight != nil {
+		sRight.parent = n
+	}
+	n.black, s.black = s.black, n.black
+}
+
 func (t *Tree[K, V]) recolor(n *node[K, V]) {
 	for n != t.root && n.isBlack() {
 		parent := n.parent
-		switch {
-		case parent.left == n:
-			if sibling := parent.right; sibling != nil {
-				if sibling.isRed() {
-					sibling.black = true
-					parent.black = false
-					t.rotateLeft(parent)
-					parent = n.parent
+		if parent.left == n {
+			sibling := parent.right
+			if sibling.isRed() {
+				sibling.black = true
+				parent.black = false
+				t.rotateLeft(parent)
+				parent = n.parent
+				sibling = parent.right
+			}
+			if sibling.left.isBlack() && sibling.right.isBlack() {
+				sibling.black = false
+				n = n.parent
+			} else {
+				if sibling.right.isBlack() {
+					sibling.left.black = true
+					sibling.black = false
+					t.rotateRight(sibling)
 					sibling = parent.right
 				}
-				if sibling.left.isBlack() && sibling.right.isBlack() {
-					sibling.black = false
-					n = n.parent
-				} else {
-					if sibling.right.isBlack() {
-						sibling.left.black = true
-						sibling.black = false
-						t.rotateRight(sibling)
-						sibling = parent.right
-					}
-					sibling.black = parent.black
-					parent.black = true
-					sibling.right.black = true
-					t.rotateLeft(parent)
-					n = t.root
-				}
+				sibling.black = parent.black
+				parent.black = true
+				sibling.right.black = true
+				t.rotateLeft(parent)
+				n = t.root
 			}
-		case parent.right == n:
-			if sibling := parent.left; sibling != nil {
-				if sibling.isRed() {
-					sibling.black = true
-					parent.black = false
-					t.rotateRight(parent)
-					parent = n.parent
+		} else {
+			sibling := parent.left
+			if sibling.isRed() {
+				sibling.black = true
+				parent.black = false
+				t.rotateRight(parent)
+				parent = n.parent
+				sibling = parent.left
+			}
+			if sibling.right.isBlack() && sibling.left.isBlack() {
+				sibling.black = false
+				n = n.parent
+			} else {
+				if sibling.left.isBlack() {
+					sibling.right.black = true
+					sibling.black = false
+					t.rotateLeft(sibling)
 					sibling = parent.left
 				}
-				if sibling.right.isBlack() && sibling.left.isBlack() {
-					sibling.black = false
-					n = n.parent
-				} else {
-					if sibling.left.isBlack() {
-						sibling.right.black = true
-						sibling.black = false
-						t.rotateLeft(sibling)
-						sibling = parent.left
-					}
-					sibling.black = parent.black
-					parent.black = true
-					sibling.left.black = true
-					t.rotateRight(parent)
-					n = t.root
-				}
+				sibling.black = parent.black
+				parent.black = true
+				sibling.left.black = true
+				t.rotateRight(parent)
+				n = t.root
 			}
-		default:
-			parent.black = true
 		}
 	}
 	n.black = true

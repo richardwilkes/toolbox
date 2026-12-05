@@ -389,6 +389,137 @@ func TestTraverseStartingAtWithDuplicateKeys(t *testing.T) {
 	}
 }
 
+func TestRemoveDuringTraversal(t *testing.T) {
+	forward := func(rbt *redblack.Tree[int, int], f func(k, v int) bool) { rbt.Traverse(f) }
+	reverse := func(rbt *redblack.Tree[int, int], f func(k, v int) bool) { rbt.ReverseTraverse(f) }
+	removeEven := func(k, _ int) []int {
+		if k%2 == 0 {
+			return []int{k}
+		}
+		return nil
+	}
+	digits := []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+	for _, tc := range []struct {
+		name          string
+		keys          []int // Each is inserted with its index as the value.
+		traverse      func(rbt *redblack.Tree[int, int], f func(k, v int) bool)
+		remove        func(k, v int) []int
+		wantVisited   []int
+		wantRemaining []int
+	}{
+		{
+			name:          "Traverse removing current",
+			keys:          digits,
+			traverse:      forward,
+			remove:        removeEven,
+			wantVisited:   []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9},
+			wantRemaining: []int{1, 3, 5, 7, 9},
+		},
+		{
+			name: "TraverseStartingAt removing current",
+			keys: digits,
+			traverse: func(rbt *redblack.Tree[int, int], f func(k, v int) bool) {
+				rbt.TraverseStartingAt(3, f)
+			},
+			remove:        removeEven,
+			wantVisited:   []int{3, 4, 5, 6, 7, 8, 9},
+			wantRemaining: []int{0, 1, 2, 3, 5, 7, 9},
+		},
+		{
+			name:     "Traverse removing next",
+			keys:     digits,
+			traverse: forward,
+			remove: func(k, _ int) []int {
+				return []int{k + 1}
+			},
+			wantVisited:   []int{0, 2, 4, 6, 8},
+			wantRemaining: []int{0, 2, 4, 6, 8},
+		},
+		{
+			name:     "ReverseTraverse removing next",
+			keys:     digits,
+			traverse: reverse,
+			remove: func(k, _ int) []int {
+				return []int{k - 1}
+			},
+			wantVisited:   []int{9, 7, 5, 3, 1},
+			wantRemaining: []int{1, 3, 5, 7, 9},
+		},
+		{
+			name: "ReverseTraverseStartingAt removing next",
+			keys: digits,
+			traverse: func(rbt *redblack.Tree[int, int], f func(k, v int) bool) {
+				rbt.ReverseTraverseStartingAt(6, f)
+			},
+			remove: func(k, _ int) []int {
+				return []int{k - 1}
+			},
+			wantVisited:   []int{6, 4, 2, 0},
+			wantRemaining: []int{0, 2, 4, 6, 7, 8, 9},
+		},
+		{
+			name:     "Traverse removing current and next",
+			keys:     digits,
+			traverse: forward,
+			remove: func(k, _ int) []int {
+				return []int{k, k + 1}
+			},
+			wantVisited: []int{0, 2, 4, 6, 8},
+		},
+		{
+			name:     "ReverseTraverse removing current and next",
+			keys:     digits,
+			traverse: reverse,
+			remove: func(k, _ int) []int {
+				return []int{k, k - 1}
+			},
+			wantVisited: []int{9, 7, 5, 3, 1},
+		},
+		{
+			name:     "Traverse removing current and next with duplicate keys",
+			keys:     []int{1, 1, 1, 2, 2, 3},
+			traverse: forward,
+			remove: func(k, _ int) []int {
+				return []int{k, k}
+			},
+			wantVisited: []int{0, 2, 3, 5},
+		},
+		{
+			name:     "ReverseTraverse removing current and next with duplicate keys",
+			keys:     []int{1, 2, 3, 3},
+			traverse: reverse,
+			remove: func(k, v int) []int {
+				if v == 2 {
+					return []int{k, k - 1}
+				}
+				return nil
+			},
+			wantVisited:   []int{3, 2, 0},
+			wantRemaining: []int{0, 3},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := check.New(t)
+			rbt := redblack.New[int, int](cmp.Compare[int])
+			for i, k := range tc.keys {
+				rbt.Insert(k, i)
+			}
+			var visited []int
+			tc.traverse(rbt, func(k, v int) bool {
+				visited = append(visited, v)
+				for _, r := range tc.remove(k, v) {
+					rbt.Remove(r)
+				}
+				return true
+			})
+			c.Equal(tc.wantVisited, visited)
+			_, remaining := collect(rbt)
+			c.Equal(tc.wantRemaining, remaining)
+			c.Equal(len(tc.wantRemaining), rbt.Count())
+		})
+	}
+}
+
 func TestLargeDataset(t *testing.T) {
 	c := check.New(t)
 	rbt := redblack.New[int, int](cmp.Compare[int])

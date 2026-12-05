@@ -51,62 +51,70 @@ func (n *node[K, V]) find(compareFunc func(a, b K) int, key K) *node[K, V] {
 	}
 }
 
-func (n *node[K, V]) traverse(visitorFunc func(key K, value V) bool) bool {
-	if n == nil {
-		return true
-	}
-	if n.left.traverse(visitorFunc) {
-		if visitorFunc(n.key, n.value) {
-			return n.right.traverse(visitorFunc)
+func (n *node[K, V]) leftmost() *node[K, V] {
+	if n != nil {
+		for n.left != nil {
+			n = n.left
 		}
 	}
-	return false
+	return n
 }
 
-func (n *node[K, V]) reverseTraverse(visitorFunc func(key K, value V) bool) bool {
-	if n == nil {
-		return true
-	}
-	if n.right.reverseTraverse(visitorFunc) {
-		if visitorFunc(n.key, n.value) {
-			return n.left.reverseTraverse(visitorFunc)
+func (n *node[K, V]) rightmost() *node[K, V] {
+	if n != nil {
+		for n.right != nil {
+			n = n.right
 		}
 	}
-	return false
+	return n
 }
 
-func (n *node[K, V]) traverseEqualOrGreater(compareFunc func(a, b K) int, key K, visitorFunc func(key K, value V) bool) bool {
-	if n == nil {
-		return true
-	}
-	if compareFunc(key, n.key) <= 0 {
-		// Recurse left even on an equal key: rotations can place duplicates of the search key in the left subtree,
-		// and they must still be visited. The recursive call filters out any smaller keys.
-		if !n.left.traverseEqualOrGreater(compareFunc, key, visitorFunc) {
-			return false
+// step returns the node that follows n in traversal order, or in reverse traversal order if reverse is true.
+func (n *node[K, V]) step(reverse bool) *node[K, V] {
+	if reverse {
+		if n.left != nil {
+			return n.left.rightmost()
 		}
-		if !visitorFunc(n.key, n.value) {
-			return false
+		for n.parent != nil && n.parent.left == n {
+			n = n.parent
 		}
+		return n.parent
 	}
-	return n.right.traverseEqualOrGreater(compareFunc, key, visitorFunc)
+	if n.right != nil {
+		return n.right.leftmost()
+	}
+	for n.parent != nil && n.parent.right == n {
+		n = n.parent
+	}
+	return n.parent
 }
 
-func (n *node[K, V]) traverseEqualOrLess(compareFunc func(a, b K) int, key K, visitorFunc func(key K, value V) bool) bool {
-	if n == nil {
-		return true
-	}
-	if compareFunc(key, n.key) >= 0 {
-		// Recurse right even on an equal key: rotations can place duplicates of the search key in the right subtree,
-		// and they must still be visited. The recursive call filters out any larger keys.
-		if !n.right.traverseEqualOrLess(compareFunc, key, visitorFunc) {
-			return false
-		}
-		if !visitorFunc(n.key, n.value) {
-			return false
+// ceiling returns the first node in traversal order whose key is equal to or greater than key.
+func (n *node[K, V]) ceiling(compareFunc func(a, b K) int, key K) *node[K, V] {
+	var found *node[K, V]
+	for n != nil {
+		if compareFunc(key, n.key) <= 0 {
+			found = n
+			n = n.left
+		} else {
+			n = n.right
 		}
 	}
-	return n.left.traverseEqualOrLess(compareFunc, key, visitorFunc)
+	return found
+}
+
+// floor returns the last node in traversal order whose key is less than key, or equal to it if inclusive is true.
+func (n *node[K, V]) floor(compareFunc func(a, b K) int, key K, inclusive bool) *node[K, V] {
+	var found *node[K, V]
+	for n != nil {
+		if result := compareFunc(key, n.key); result > 0 || (inclusive && result == 0) {
+			found = n
+			n = n.right
+		} else {
+			n = n.left
+		}
+	}
+	return found
 }
 
 func (n *node[K, V]) dump(depth int, side string) {
