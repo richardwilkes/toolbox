@@ -105,13 +105,38 @@ func TestLineIntersectionParallel(t *testing.T) {
 		{"diagonal offset", nil, newLine(0, 0, 4, 4), newLine(1, 0, 5, 4)},
 		{"diagonal offset, reversed", nil, newLine(1, 0, 5, 4), newLine(0, 0, 4, 4)},
 		// (t,t) lies exactly on y=x, but the cross products of the collinearity tests are inexact in float32, where
-		// arm64's fused multiply-subtract turned their zero into rounding noise. The power-of-two length keeps the
-		// interpolated overlap endpoints exact.
+		// arm64's fused multiply-subtract turned their zero into rounding noise.
 		{
 			"diagonal non-integer overlap",
 			[]geom.Point{geom.NewPoint(5.848, 5.848), geom.NewPoint(20, 20)},
 			newLine(0, 0, 8192, 8192),
 			newLine(5.848, 5.848, 20, 20),
+		},
+		// Every endpoint lies exactly on y=3x, but the magnitudes differ by far more than a factor of 2^29, so the
+		// float64 differences of the coordinates are inexact.
+		{
+			"diagonal overlap at widely differing magnitudes",
+			[]geom.Point{geom.NewPoint(0.0007933704, 0.0023801113), geom.NewPoint(1.5376128e+08, 4.6128384e+08)},
+			newLine(0.0007933704, 0.0023801113, 6.2913126e+08, 1.8873938e+09),
+			newLine(0.0007483233, 0.0022449698, 1.5376128e+08, 4.6128384e+08),
+		},
+		// The overlap ends are the input points that bound it. Interpolating them along the first segment loses
+		// accuracy when its endpoints differ greatly in magnitude, and can collapse an overlap far shorter than it to
+		// one point.
+		{
+			"diagonal overlap ends are input points",
+			[]geom.Point{geom.NewPoint(0.0010061474, 0.003018442), geom.NewPoint(5.634875e+08, 1.6904625e+09)},
+			newLine(5.634875e+08, 1.6904625e+09, 0.0008845276, 0.0026535827),
+			newLine(0.0010061474, 0.003018442, 8.718559e+08, 2.6155676e+09),
+		},
+		{
+			"diagonal overlap far shorter than the first segment",
+			[]geom.Point{
+				geom.NewPoint(0x1p-10+0x1p-30, 3*(0x1p-10+0x1p-30)),
+				geom.NewPoint(0x1p-10+0x1p-29, 3*(0x1p-10+0x1p-29)),
+			},
+			newLine(0x1p30, 3*0x1p30, 0x1p-10, 3*0x1p-10),
+			newLine(0x1p-10+0x1p-30, 3*(0x1p-10+0x1p-30), 0x1p-10+0x1p-29, 3*(0x1p-10+0x1p-29)),
 		},
 	} {
 		got := tc.a.Intersection(tc.b)
@@ -129,7 +154,7 @@ func TestLineIntersectionParallel(t *testing.T) {
 func TestLineBoundsAtLargeCoordinates(t *testing.T) {
 	c := check.New(t)
 
-	// The padding must survive float32 rounding at every magnitude. A fixed pad falls below half a ULP at 4096 and
+	// The padding must survive float32 rounding at every magnitude. A fixed pad falls below half a ULP at 2048 and
 	// up, which used to leave an axis-aligned line with a degenerate zero-thickness bounds that intersects nothing,
 	// not even itself.
 	vertical := geom.NewLine(geom.NewPoint(12000, 0), geom.NewPoint(12000, 3000))
@@ -162,6 +187,21 @@ func TestPointSegmentDistance(t *testing.T) {
 		tolerance float64
 	}{
 		{"on the segment", newLine(0, 0, 10, 0), geom.NewPoint(5, 0), 0, 0, 0},
+		{"on the segment at an inexact fraction of its length", newLine(5, 0, 5, 0.7), geom.NewPoint(5, 0.3), 0, 0, 0},
+		// Every point lies exactly on y=3x, but the magnitudes differ by far more than a factor of 2^29, so the float64
+		// differences of the coordinates are inexact.
+		{
+			"on the segment at widely differing magnitudes",
+			newLine(0.0013491986, 0.004047596, 1.3772764e+09, 4.1318292e+09),
+			geom.NewPoint(1.1351536e+08, 3.4054608e+08),
+			0, 0, 0,
+		},
+		{
+			"on the segment near its end at widely differing magnitudes",
+			newLine(0x1p30, 3*0x1p30, 0x1p-10, 3*0x1p-10),
+			geom.NewPoint(0x1p-10+0x1p-30, 3*(0x1p-10+0x1p-30)),
+			0, 0, 0,
+		},
 		{"perpendicular to the segment", newLine(0, 0, 10, 0), geom.NewPoint(5, 3), 9, 3, 0},
 		{"nearest an endpoint", newLine(0, 0, 10, 0), geom.NewPoint(-2, 4), 20, float32(math.Sqrt(20)), 0},
 		{"vertical segment", newLine(0, 0, 0, 10), geom.NewPoint(3, 5), 9, 3, 0},

@@ -11,6 +11,7 @@ package geom
 
 import (
 	"math"
+	"math/big"
 
 	"github.com/richardwilkes/toolbox/v2/xmath"
 )
@@ -57,8 +58,8 @@ func (l Line) DistanceToPointSquared(pt Point) float32 {
 
 // lineBoundsEpsilonRatio scales the bounds expansion with the magnitude of the line's coordinates. A fixed expansion
 // is rounded away entirely once it drops below half a float32 ULP of the coordinate it is added to (LineBoundsEpsilon
-// vanishes at magnitudes of 4096 and up), which would leave an axis-aligned line with a degenerate zero-thickness
-// bounds that intersects nothing, not even itself. The ratio is about eight float32 ULPs.
+// vanishes at magnitudes of 2048 and up), which would leave an axis-aligned line with a degenerate zero-thickness
+// bounds that intersects nothing, not even itself. The ratio is 8.4 to 16.8 float32 ULPs of that magnitude.
 const lineBoundsEpsilonRatio = 1e-6
 
 // Bounds returns the bounding rectangle of this Line, expanded on each side to compensate for floating-point
@@ -92,22 +93,14 @@ func LineIntersection(a1, a2, b1, b2 Point) []Point {
 			return []Point{b1}
 		}
 	default:
-		// The arithmetic is done in float64. The products of float32 differences carry at most 48 significant bits,
-		// so they are exact in float64 and the exact-zero collinearity tests below become reliable; in float32, fused
-		// multiply-subtract contraction of a*b - c*d (which the compiler emits on arm64) returns the rounding error of
-		// the second product instead of zero for exactly collinear segments, so collinear overlaps went undetected. It
-		// also keeps an interpolated crossing within a float32 rounding of the true crossing when one segment is far
-		// longer than the other. The explicit float64 conversions around each product keep the compiler from fusing
-		// even the float64 subtractions, which matters for differences that do not happen to be exact.
-		abdx := float64(a1.X) - float64(b1.X)
-		abdy := float64(a1.Y) - float64(b1.Y)
-		bdx := float64(b2.X) - float64(b1.X)
-		bdy := float64(b2.Y) - float64(b1.Y)
-		uat := float64(bdx*abdy) - float64(bdy*abdx)
+		// crossProduct keeps the exact-zero tests below reliable for exactly parallel and collinear segments. The
+		// interpolation is done in float64 too, which keeps a crossing within a float32 rounding of the true crossing
+		// when one segment is far longer than the other.
+		uat := crossProduct(b1, b2, b1, a1)
 		adx := float64(a2.X) - float64(a1.X)
 		ady := float64(a2.Y) - float64(a1.Y)
-		ubt := float64(adx*abdy) - float64(ady*abdx)
-		ub := float64(bdy*adx) - float64(bdx*ady)
+		ubt := crossProduct(a1, a2, b1, a1)
+		ub := crossProduct(a1, a2, b1, b2)
 		if ub != 0 {
 			// Not parallel, so find intersection point
 			a := uat / ub
@@ -126,40 +119,75 @@ func LineIntersection(a1, a2, b1, b2 Point) []Point {
 			// Parallel, so check for overlap. Collinearity requires both cross-product numerators to be zero; in exact
 			// arithmetic either being zero implies the other, but requiring both guards against a phantom overlap when
 			// rounding zeroes only one of them for parallel-but-offset segments.
-			var ub1, ub2 float64
+			//
+			// The overlap is bounded by input points, so it is found by exactly comparing their coordinates along the
+			// axis in which A changes most, negated where needed so that they increase from a1 to a2.
+			pa1, pa2, pb1, pb2 := a1.Y, a2.Y, b1.Y, b2.Y
 			if math.Abs(adx) > math.Abs(ady) {
-				ub1 = (float64(b1.X) - float64(a1.X)) / adx
-				ub2 = (float64(b2.X) - float64(a1.X)) / adx
-			} else {
-				ub1 = (float64(b1.Y) - float64(a1.Y)) / ady
-				ub2 = (float64(b2.Y) - float64(a1.Y)) / ady
+				pa1, pa2, pb1, pb2 = a1.X, a2.X, b1.X, b2.X
 			}
-			left := max(0, min(ub1, ub2))
-			right := min(1, max(ub1, ub2))
-			if left > right {
+			if pa1 > pa2 {
+				pa1, pa2, pb1, pb2 = -pa1, -pa2, -pb1, -pb2
+			}
+			if pb1 > pb2 {
+				b1, b2 = b2, b1
+				pb1, pb2 = pb2, pb1
+			}
+			start, pStart := a1, pa1
+			if pb1 > pa1 {
+				start, pStart = b1, pb1
+			}
+			end, pEnd := a2, pa2
+			if pb2 < pa2 {
+				end, pEnd = b2, pb2
+			}
+			switch {
+			case pStart > pEnd:
 				return nil
-			}
-			if left == right {
-				return []Point{
-					{
-						X: float32(float64(a2.X)*left + float64(a1.X)*(1-left)),
-						Y: float32(float64(a2.Y)*left + float64(a1.Y)*(1-left)),
-					},
-				}
-			}
-			return []Point{
-				{
-					X: float32(float64(a2.X)*left + float64(a1.X)*(1-left)),
-					Y: float32(float64(a2.Y)*left + float64(a1.Y)*(1-left)),
-				},
-				{
-					X: float32(float64(a2.X)*right + float64(a1.X)*(1-right)),
-					Y: float32(float64(a2.Y)*right + float64(a1.Y)*(1-right)),
-				},
+			case pStart == pEnd:
+				return []Point{start}
+			default:
+				return []Point{start, end}
 			}
 		}
 	}
 	return nil
+}
+
+// crossProduct returns the cross product (p2-p1)×(q2-q1), which is 0 when the two vectors are exactly parallel. It is
+// computed in float64, where the explicit conversion around each product rounds it on its own rather than letting the
+// compiler fuse it into the subtraction, so equal exact products of exact differences round to equal values and
+// cancel; in float32, the fused multiply-subtract the compiler emits on arm64 returns the rounding error of the second
+// product instead. A float64 difference of float32 values can be inexact only when their magnitudes differ by more than
+// a factor of 2^29, and then the products may no longer cancel, so the result is instead computed exactly and rounded
+// once.
+func crossProduct(p1, p2, q1, q2 Point) float64 {
+	px := float64(p2.X) - float64(p1.X)
+	py := float64(p2.Y) - float64(p1.Y)
+	qx := float64(q2.X) - float64(q1.X)
+	qy := float64(q2.Y) - float64(q1.Y)
+	r := float64(px*qy) - float64(py*qx)
+	// Any non-finite coordinate makes r non-finite, and big.Rat cannot represent one.
+	if math.IsNaN(r) || math.IsInf(r, 0) || (isExactDiff(px, p2.X, p1.X) && isExactDiff(py, p2.Y, p1.Y) &&
+		isExactDiff(qx, q2.X, q1.X) && isExactDiff(qy, q2.Y, q1.Y)) {
+		return r
+	}
+	diff := func(a, b float32) *big.Rat {
+		d := new(big.Rat).SetFloat64(float64(a))
+		return d.Sub(d, new(big.Rat).SetFloat64(float64(b)))
+	}
+	left := diff(p2.X, p1.X)
+	left.Mul(left, diff(q2.Y, q1.Y))
+	right := diff(p2.Y, p1.Y)
+	right.Mul(right, diff(q2.X, q1.X))
+	r, _ = left.Sub(left, right).Float64()
+	return r
+}
+
+// isExactDiff reports whether d, the float64 difference a-b, is exact. By Dekker's Fast2Sum, removing the operand of
+// larger magnitude from d is itself exact, and leaves the other operand if and only if d is exact.
+func isExactDiff(d float64, a, b float32) bool {
+	return d-float64(a) == -float64(b) && d+float64(b) == float64(a)
 }
 
 // PointSegmentDistance returns the distance from p to the nearest point on the segment from s1 to s2, which is 0 if p
@@ -169,19 +197,37 @@ func PointSegmentDistance(s1, s2, p Point) float32 {
 }
 
 // PointSegmentDistanceSquared returns the square of the distance from p to the nearest point on the segment from s1 to
-// s2, which is 0 if p lies on the segment. The math is done in float64 via the projection of p onto the segment:
-// formulations that subtract two nearly equal float32 squared magnitudes cancel catastrophically for a point near a
-// long segment, silently reporting zero for true distances up to roughly the segment length times 2.4e-4.
+// s2, which is 0 if p lies on the segment. The math is done in float64: formulations that subtract two nearly equal
+// float32 squared magnitudes cancel catastrophically for a point near a long segment, silently reporting zero for true
+// distances up to roughly the segment length times 2.4e-4. A point that projects onto the interior is measured with the
+// cross product rather than against its rounded projection, so that a point on the segment yields exactly 0.
 func PointSegmentDistanceSquared(s1, s2, p Point) float32 {
 	vx := float64(s2.X) - float64(s1.X)
 	vy := float64(s2.Y) - float64(s1.Y)
 	px := float64(p.X) - float64(s1.X)
 	py := float64(p.Y) - float64(s1.Y)
-	t := 0.0
-	if lenSqrd := vx*vx + vy*vy; lenSqrd > 0 {
-		t = min(max((px*vx+py*vy)/lenSqrd, 0), 1)
+	dot := px*vx + py*vy
+	if dot <= 0 {
+		return float32(px*px + py*py)
 	}
-	dx := px - t*vx
-	dy := py - t*vy
-	return float32(dx*dx + dy*dy)
+	// Tested from s2 rather than as dot >= lenSqrd, which rounds to true for a point on the segment near s2 when the
+	// segment is far longer than s2's coordinates.
+	dx := float64(p.X) - float64(s2.X)
+	dy := float64(p.Y) - float64(s2.Y)
+	if dx*vx+dy*vy >= 0 {
+		return float32(dx*dx + dy*dy)
+	}
+	lenSqrd := vx*vx + vy*vy
+	var cross float64
+	if isExactDiff(vx, s2.X, s1.X) && isExactDiff(vy, s2.Y, s1.Y) && isExactDiff(px, p.X, s1.X) &&
+		isExactDiff(py, p.Y, s1.Y) {
+		// Kahan's algorithm for px*vy - py*vx: e is the exact rounding error of w, so the result stays accurate when
+		// the products nearly cancel and is exactly 0 when they are equal.
+		w := float64(py * vx)
+		e := math.FMA(-py, vx, w)
+		cross = math.FMA(px, vy, -w) + e
+	} else {
+		cross = crossProduct(s1, s2, s1, p)
+	}
+	return float32(cross * cross / lenSqrd)
 }
