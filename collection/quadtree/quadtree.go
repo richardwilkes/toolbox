@@ -10,7 +10,10 @@
 package quadtree
 
 import (
+	"math"
+
 	"github.com/richardwilkes/toolbox/v2/geom"
+	"github.com/richardwilkes/toolbox/v2/xmath"
 )
 
 const (
@@ -48,6 +51,9 @@ type QuadTree[N Node] struct {
 	// treated as DefaultQuadTreeThreshold.
 	Threshold int
 	count     int
+	// outside[:stranded] holds the nodes the last rebuild left outside; Insert does not count them toward the next
+	// rebuild.
+	stranded int
 }
 
 // Size returns the number of nodes contained within the QuadTree.
@@ -62,21 +68,23 @@ func (q *QuadTree[N]) threshold() int {
 	return q.Threshold
 }
 
-// Insert a node. Its Bounds() must not change until it is removed. Nodes with empty bounds are ignored.
-func (q *QuadTree[N]) Insert(n N) {
+// Insert a node, returning true if it was accepted. A node whose bounds are empty, or have a NaN or infinite edge, is
+// rejected. An accepted node's Bounds() must not change until it is removed.
+func (q *QuadTree[N]) Insert(n N) bool {
 	rect := n.Bounds()
-	if rect.Empty() {
-		return
+	if rect.Empty() || !finite(rect) {
+		return false
 	}
 	q.count++
 	if q.root != nil && q.root.rect.Contains(rect) {
-		q.root.insert(n)
+		q.root.insert(n, q.threshold())
 	} else {
 		q.outside = append(q.outside, n)
-		if len(q.outside) > q.threshold() {
-			q.Reorganize()
+		if len(q.outside)-q.stranded > q.threshold() {
+			q.reorganize(true)
 		}
 	}
+	return true
 }
 
 // Remove a node.
@@ -84,6 +92,12 @@ func (q *QuadTree[N]) Remove(n N) {
 	for i, one := range q.outside {
 		if one != n {
 			continue
+		}
+		if i < q.stranded {
+			// Keep the stranded nodes in front by moving the last of them into the hole.
+			q.stranded--
+			q.outside[i] = q.outside[q.stranded]
+			i = q.stranded
 		}
 		q.outside[i] = q.outside[len(q.outside)-1]
 		var zero N
@@ -111,22 +125,79 @@ func (q *QuadTree[N]) All() []N {
 
 // Reorganize rebuilds the QuadTree so that its root bounds fit its current contents.
 func (q *QuadTree[N]) Reorganize() {
+	q.reorganize(false)
+}
+
+// reorganize rebuilds the QuadTree. If grow is true, each side of the contents' bounds that lies past the current
+// root's is pushed out by the bounds' extent along that axis, so contents that keep growing in one direction cause
+// only a logarithmic number of rebuilds.
+func (q *QuadTree[N]) reorganize(grow bool) {
 	all := q.All()
-	var rect geom.Rect
+	inf := float32(math.Inf(1))
+	left, top, right, bottom := inf, inf, -inf, -inf
 	for _, one := range all {
-		rect = rect.Union(one.Bounds())
+		bounds := one.Bounds()
+		left = min(left, bounds.X)
+		top = min(top, bounds.Y)
+		right = max(right, bounds.Right())
+		bottom = max(bottom, bounds.Bottom())
+	}
+	if grow && q.root != nil {
+		left, right = extend(left, right, q.root.rect.X, q.root.rect.Right())
+		top, bottom = extend(top, bottom, q.root.rect.Y, q.root.rect.Bottom())
 	}
 	q.root = nil
 	q.outside = nil
 	if len(all) > 0 {
-		q.root = &node[N]{
-			rect:      rect,
-			threshold: q.threshold(),
+		rect := geom.NewRect(left, top, right-left, bottom-top)
+		// Rounding the width or height can leave the right or bottom edge short of the extent. The rounding error is
+		// at most half a step, so one step up restores it.
+		if rect.Right() < right {
+			rect.Width = math.Nextafter32(rect.Width, inf)
 		}
+		if rect.Bottom() < bottom {
+			rect.Height = math.Nextafter32(rect.Height, inf)
+		}
+		q.root = &node[N]{rect: rect}
+		threshold := q.threshold()
 		for _, one := range all {
-			q.root.insert(one)
+			// Remove and queries prune by cell bounds, so nodes the root does not contain stay outside, as in Insert.
+			// Those include a node on the root's edge whose width or height is too small to register at its coordinate.
+			if rect.Contains(one.Bounds()) {
+				q.root.insert(one, threshold)
+			} else {
+				q.outside = append(q.outside, one)
+			}
 		}
 	}
+	q.stranded = len(q.outside)
+}
+
+// extend pushes each end of the span from lo to hi that lies past the span from prevLo to prevHi out by the span's
+// length, unless the result would overflow.
+func extend(lo, hi, prevLo, prevHi float32) (newLo, newHi float32) {
+	span := hi - lo
+	newLo, newHi = lo, hi
+	if lo < prevLo {
+		newLo -= span
+	}
+	if hi > prevHi {
+		newHi += span
+	}
+	if xmath.IsInf(newHi-newLo, 0) {
+		return lo, hi
+	}
+	return newLo, newHi
+}
+
+// finite returns true if the rect's edges are all finite.
+func finite(r geom.Rect) bool {
+	for _, v := range [...]float32{r.X, r.Y, r.Right(), r.Bottom()} {
+		if xmath.IsNaN(v) || xmath.IsInf(v, 0) {
+			return false
+		}
+	}
+	return true
 }
 
 // Clear removes all nodes.
@@ -134,6 +205,7 @@ func (q *QuadTree[N]) Clear() {
 	q.count = 0
 	q.root = nil
 	q.outside = nil
+	q.stranded = 0
 }
 
 // ContainsPoint returns true if at least one node contains the point.

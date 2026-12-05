@@ -137,6 +137,8 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 	worldLines := make([]geom.Line, 0, len(finiteLines))
 	byIndex := make(map[geom.Line]int, len(finiteLines))
 	var qt quadtree.QuadTree[geom.Line]
+	// The quadtree rejects a line whose padded bounds overflow, so such a line is a candidate for every line instead.
+	var unindexed []geom.Line
 	for _, line := range finiteLines {
 		local := geom.NewLine(line.Start.Sub(offset), line.End.Sub(offset))
 		// A line shorter than the comparison tolerance has nothing to split and nothing to contribute as an
@@ -153,7 +155,9 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 		byIndex[local] = len(work)
 		work = append(work, local)
 		worldLines = append(worldLines, line)
-		qt.Insert(local)
+		if !qt.Insert(local) {
+			unindexed = append(unindexed, local)
+		}
 	}
 	// First pass: visit every intersecting pair once, recording single-point crossings as cut points and joining
 	// collinear overlapping lines into groups with a union-find. Groups are handled jointly afterwards, since the
@@ -174,7 +178,7 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 	grouped := false
 	for i, line := range work {
 		from := len(cuts)
-		for _, candidate := range qt.FindIntersects(line.Bounds()) {
+		for _, candidate := range append(qt.FindIntersects(line.Bounds()), unindexed...) {
 			if candidate == line {
 				continue
 			}

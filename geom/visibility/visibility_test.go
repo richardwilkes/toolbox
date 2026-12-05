@@ -242,6 +242,20 @@ func TestBreakIntersections(t *testing.T) {
 			},
 			nil,
 		},
+		// The first line's padded bounds are too wide for a float32, yet it must still cut the line it crosses.
+		{
+			"line with overflowing bounds",
+			[]geom.Line{
+				geom.NewLine(geom.NewPoint(-1.7014115e38, 0), geom.NewPoint(1.7014115e38, 0)),
+				geom.NewLine(geom.NewPoint(0, -1e37), geom.NewPoint(0, 1e37)),
+			},
+			[]geom.Line{
+				geom.NewLine(geom.NewPoint(-1.7014115e38, 0), geom.NewPoint(0, 0)),
+				geom.NewLine(geom.NewPoint(0, -1e37), geom.NewPoint(0, 0)),
+				geom.NewLine(geom.NewPoint(0, 0), geom.NewPoint(0, 1e37)),
+				geom.NewLine(geom.NewPoint(0, 0), geom.NewPoint(1.7014115e38, 0)),
+			},
+		},
 	} {
 		result := visibility.BreakIntersections(tc.lines)
 		if tc.want == nil {

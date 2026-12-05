@@ -10,17 +10,19 @@
 package quadtree
 
 import (
+	"math"
+
 	"github.com/richardwilkes/toolbox/v2/geom"
+	"github.com/richardwilkes/toolbox/v2/xmath"
 )
 
 // Compile-time assertion that *node[N] satisfies the Node constraint.
 func _[N Node](_ Matcher[*node[N]]) {}
 
 type node[N Node] struct {
-	children  [4]*node[N]
-	contents  []N
-	threshold int
-	rect      geom.Rect
+	children [4]*node[N]
+	contents []N
+	rect     geom.Rect
 }
 
 func (n *node[N]) Bounds() geom.Rect {
@@ -41,13 +43,13 @@ func (n *node[N]) isLeaf() bool {
 	return n.children[0] == nil
 }
 
-func (n *node[N]) insert(obj N) {
-	n.splitIfNeeded()
+func (n *node[N]) insert(obj N, threshold int) {
+	n.splitIfNeeded(threshold)
 	if !n.isLeaf() {
 		rect := obj.Bounds()
 		for _, child := range n.children {
 			if child.rect.Contains(rect) {
-				child.insert(obj)
+				child.insert(obj, threshold)
 				return
 			}
 		}
@@ -78,38 +80,56 @@ func (n *node[N]) remove(obj N) bool {
 
 // splitIfNeeded subdivides a leaf once its contents reach the threshold, pushing each object down into the child that
 // fully contains it. Objects straddling the cell's center line fit no child and stay in this cell's contents. Only
-// leaves split, so a cell subdivides at most once — see QuadTree for the degenerate-input behavior this implies.
-func (n *node[N]) splitIfNeeded() {
+// leaves split, so a cell subdivides at most once — see QuadTree for the degenerate-input behavior this implies. A cell
+// too small to halve never splits, as a child could equal it. An infinite width or height, which only a root spanning
+// more than MaxFloat32 and the cells along its far edges have, is halved as though it ended at MaxFloat32, which no
+// node passes.
+func (n *node[N]) splitIfNeeded(threshold int) {
 	if n.isLeaf() {
-		if len(n.contents) >= n.threshold {
-			hw := n.rect.Width / 2
-			hh := n.rect.Height / 2
+		hw := n.rect.Width / 2
+		hh := n.rect.Height / 2
+		if xmath.IsInf(hw, 1) {
+			hw = math.MaxFloat32/2 - n.rect.X/2
+		}
+		if xmath.IsInf(hh, 1) {
+			hh = math.MaxFloat32/2 - n.rect.Y/2
+		}
+		if len(n.contents) >= threshold && n.rect.X < n.rect.X+hw && n.rect.Y < n.rect.Y+hh {
+			midX := n.rect.X + hw
+			midY := n.rect.Y + hh
+			rw := extentTo(midX, n.rect.Right())
+			bh := extentTo(midY, n.rect.Bottom())
 			n.children[0] = &node[N]{
 				rect: geom.Rect{
 					Point: n.rect.Point,
 					Size:  geom.NewSize(hw, hh),
 				},
-				threshold: n.threshold,
 			}
 			n.children[1] = &node[N]{
-				rect:      geom.NewRect(n.rect.X+hw, n.rect.Y, n.rect.Width-hw, hh),
-				threshold: n.threshold,
+				rect: geom.NewRect(midX, n.rect.Y, rw, hh),
 			}
 			n.children[2] = &node[N]{
-				rect:      geom.NewRect(n.rect.X, n.rect.Y+hh, hw, n.rect.Height-hh),
-				threshold: n.threshold,
+				rect: geom.NewRect(n.rect.X, midY, hw, bh),
 			}
 			n.children[3] = &node[N]{
-				rect:      geom.NewRect(n.rect.X+hw, n.rect.Y+hh, n.rect.Width-hw, n.rect.Height-hh),
-				threshold: n.threshold,
+				rect: geom.NewRect(midX, midY, rw, bh),
 			}
 			contents := n.contents
 			n.contents = nil
 			for _, one := range contents {
-				n.insert(one)
+				n.insert(one, threshold)
 			}
 		}
 	}
+}
+
+// extentTo returns the distance from start to end, rounded up where needed so that start plus it reaches end.
+func extentTo(start, end float32) float32 {
+	d := end - start
+	if start+d < end {
+		d = math.Nextafter32(d, float32(math.Inf(1)))
+	}
+	return d
 }
 
 func (n *node[N]) containsPoint(pt geom.Point) bool {

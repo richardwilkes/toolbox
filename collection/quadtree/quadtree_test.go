@@ -10,6 +10,7 @@
 package quadtree_test
 
 import (
+	"math"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -213,6 +214,52 @@ func TestReorganize(t *testing.T) {
 	q.Clear()
 	q.Reorganize()
 	c.Equal(0, q.Size())
+
+	// The last insert of each set triggers a Reorganize.
+	for _, nodes = range [][]*node{
+		// The union of the bounds rounds its bottom edge just short of the second node's, so fails to contain it, but a
+		// subdivided cell, rounding up, would accept it.
+		{
+			newNode(7.01, 3.41, 2.5, 0.15),
+			newNode(8.74, 7.45, 1.59, 0.52),
+			newNode(7.66, 2.28, 1.06, 1.29),
+			newNode(5.83, 5.01, 0.48, 2.22),
+			newNode(8.54, 5.48, 2.1, 0.5),
+		},
+		// The last node's width is too small to register at its X, so the union fails to contain it, but a subdivided
+		// cell, rounding up, would accept it.
+		{
+			newNode(7.4, 2.08, 0.04, 1.68),
+			newNode(4.05, 1.1, 1.2, 0.78),
+			newNode(4.25, 8.91, 1.9, 0.43),
+			newNode(2.25, 4.35, 0.22, 0.31),
+			newNode(7.44, 2, 1e-7, 1),
+		},
+		// Finite nodes whose union is too large for a float32 width or height.
+		{
+			newNode(-3e38, -3e38, 1e38, 1e38),
+			newNode(2e38, 2e38, 1e38, 1e38),
+			newNode(0, 0, 1, 1),
+			newNode(2, 2, 1, 1),
+			newNode(4, 4, 1, 1),
+		},
+	} {
+		q = &quadtree.QuadTree[*node]{Threshold: quadtree.MinQuadTreeThreshold}
+		for _, n := range nodes {
+			q.Insert(n)
+		}
+		for _, n := range nodes {
+			corner := geom.NewPoint(math.Nextafter32(n.Right(), 0), math.Nextafter32(n.Bottom(), 0))
+			if corner.In(n.Rect) {
+				c.True(slices.Contains(q.FindContainsPoint(corner), n), "node %v not found at %v", n.Rect, corner)
+			}
+		}
+		for _, n := range nodes {
+			q.Remove(n)
+		}
+		c.Equal(0, q.Size())
+		c.Equal(0, len(q.All()))
+	}
 }
 
 type testMatcher struct {
@@ -413,17 +460,27 @@ func TestComplexTreeOperations(t *testing.T) {
 
 	c.Equal(200, q.Size())
 
+	// Each query must return exactly the nodes, at least one, that a linear scan finds.
+	checkFound := func(found []*node, want func(n *node) bool) {
+		var count int
+		for _, n := range nodes {
+			if want(n) {
+				count++
+				c.True(slices.Contains(found, n), "missing node %v", n.Rect)
+			}
+		}
+		c.NotEqual(0, count)
+		c.Equal(count, len(found))
+	}
+
+	testPoint := geom.NewPoint(50.5, 53.5)
+	checkFound(q.FindContainsPoint(testPoint), func(n *node) bool { return testPoint.In(n.Rect) })
+
 	testRect := geom.NewRect(25, 25, 50, 50)
-	testPoint := geom.NewPoint(50, 50)
+	checkFound(q.FindIntersects(testRect), func(n *node) bool { return n.Intersects(testRect) })
 
-	containsPoint := q.FindContainsPoint(testPoint)
-	c.True(len(containsPoint) >= 0) //nolint:gocritic // This is a valid test for the number of containsPoint
-
-	intersects := q.FindIntersects(testRect)
-	c.True(len(intersects) >= 0) //nolint:gocritic // This is a valid test for the number of intersects
-
-	containsRect := q.FindContainsRect(geom.NewRect(50, 50, 1, 1))
-	c.True(len(containsRect) >= 0) //nolint:gocritic // This is a valid test for the number of containsRect
+	smallRect := geom.NewRect(50.25, 53.25, 0.5, 0.5)
+	checkFound(q.FindContainsRect(smallRect), func(n *node) bool { return n.Contains(smallRect) })
 
 	containedBy := q.FindContainedByRect(geom.NewRect(0, 0, 500, 500))
 	c.Equal(200, len(containedBy)) // All nodes should be contained
@@ -441,25 +498,33 @@ func TestComplexTreeOperations(t *testing.T) {
 	c.Equal(200-removeCount, q.Size())
 }
 
-func TestEmptyRectInsertionScenarios(t *testing.T) {
+func TestInsertRejectsEmptyOrNonFiniteBounds(t *testing.T) {
 	c := check.New(t)
 	q := &quadtree.QuadTree[*node]{}
 
-	emptyWidth := newNode(10, 10, 0, 5)
-	emptyHeight := newNode(10, 10, 5, 0)
-	emptyBoth := newNode(10, 10, 0, 0)
+	inf := float32(math.Inf(1))
+	nan := float32(math.NaN())
+	for _, n := range []*node{
+		newNode(10, 10, 0, 5),
+		newNode(10, 10, 5, 0),
+		newNode(10, 10, 0, 0),
+		newNode(nan, 10, 5, 5),
+		newNode(10, nan, 5, 5),
+		newNode(10, 10, nan, 5),
+		newNode(10, 10, 5, nan),
+		newNode(-inf, 10, 5, 5),
+		newNode(10, inf, 5, 5),
+		newNode(10, 10, inf, 5),
+		newNode(10, 10, 5, inf),
+		newNode(math.MaxFloat32, 10, math.MaxFloat32, 5), // Finite, but the right edge overflows
+	} {
+		c.False(q.Insert(n), "bounds %v", n.Rect)
+	}
+	c.Equal(0, q.Size())
+	c.Equal(0, len(q.All()))
 
-	initialSize := q.Size()
-	q.Insert(emptyWidth)
-	q.Insert(emptyHeight)
-	q.Insert(emptyBoth)
-
-	// Empty rectangles should not be inserted
-	c.Equal(initialSize, q.Size())
-
-	validNode := newNode(10, 10, 5, 5)
-	q.Insert(validNode)
-	c.Equal(initialSize+1, q.Size())
+	c.True(q.Insert(newNode(10, 10, 5, 5)))
+	c.Equal(1, q.Size())
 }
 
 func TestTreeOperationsWithSingleNode(t *testing.T) {
@@ -526,11 +591,11 @@ func TestInternalNodeMethods(t *testing.T) {
 	noContainRect := geom.NewRect(5, 5, 2, 2)
 	c.False(q.ContainedByRect(noContainRect))
 
-	edgeRect := geom.NewRect(8, 8, 1, 1)
-	q.Intersects(edgeRect) // Exercise the intersects path
+	edgeRect := geom.NewRect(9, 9, 1, 1) // Touches the corner of the nodes at (10, 10) without overlapping them
+	c.False(q.Intersects(edgeRect))
 
-	edgeContainRect := geom.NewRect(9, 9, 1, 1)
-	q.ContainedByRect(edgeContainRect) // Exercise the containedByRect path
+	edgeContainRect := geom.NewRect(10, 10, 1, 1) // Exactly the bounds of the first small node
+	c.True(q.ContainedByRect(edgeContainRect))
 }
 
 func TestCoverageGaps(t *testing.T) {
