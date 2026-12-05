@@ -88,6 +88,11 @@ func TestMatrixRotate(t *testing.T) {
 	// Original matrix should be unchanged
 	c.Equal(float32(1), m.ScaleX)
 	c.Equal(float32(1), m.ScaleY)
+
+	// Compared as strings, since Equal treats -0 and +0 as equal.
+	for _, degrees := range []float32{0, xmath.Copysign(0, -1)} {
+		c.Equal(geom.NewIdentityMatrix().String(), geom.NewRotationMatrix(degrees).String(), degrees)
+	}
 }
 
 func TestMatrixMultiply(t *testing.T) {
@@ -151,6 +156,45 @@ func TestMatrixTransformPoint(t *testing.T) {
 
 	c.Equal(float32(16), result5.X)
 	c.Equal(float32(18), result5.Y)
+}
+
+func TestMatrixInvert(t *testing.T) {
+	c := check.New(t)
+
+	for _, tc := range []struct {
+		name     string
+		m        geom.Matrix
+		expected geom.Matrix
+	}{
+		{
+			name:     "singular",
+			m:        geom.Matrix{ScaleX: 1, SkewX: 2, SkewY: 2, ScaleY: 4, TransX: 5, TransY: 6},
+			expected: geom.NewIdentityMatrix(),
+		},
+		{
+			name:     "determinant subnormal in float32",
+			m:        geom.NewScaleMatrix(0x1p-70, 0x1p-70),
+			expected: geom.NewScaleMatrix(0x1p70, 0x1p70),
+		},
+		{
+			name:     "determinant underflows float32",
+			m:        geom.NewScaleMatrix(0x1p-80, 0x1p-80),
+			expected: geom.NewScaleMatrix(0x1p80, 0x1p80),
+		},
+		{
+			name:     "determinant overflows float32",
+			m:        geom.Matrix{ScaleX: 0x1p70, ScaleY: 0x1p70, TransX: 0x1p70, TransY: -0x1p71},
+			expected: geom.Matrix{ScaleX: 0x1p-70, ScaleY: 0x1p-70, TransX: -1, TransY: 2},
+		},
+		{
+			name:     "negative determinant",
+			m:        geom.NewScaleMatrix(-1, 1),
+			expected: geom.NewScaleMatrix(-1, 1),
+		},
+	} {
+		// Compared as strings, since Equal treats -0 and +0 as equal.
+		c.Equal(tc.expected.String(), tc.m.Invert().String(), tc.name)
+	}
 }
 
 func TestMatrixString(t *testing.T) {

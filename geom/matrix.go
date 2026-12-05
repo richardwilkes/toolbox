@@ -56,12 +56,16 @@ func NewRotationMatrix(degrees float32) Matrix {
 	radians := degrees * xmath.DegreesToRadians
 	s := xmath.Sin(radians)
 	c := xmath.Cos(radians)
-	return Matrix{
+	m := Matrix{
 		ScaleX: c,
-		SkewX:  -s,
-		SkewY:  s,
 		ScaleY: c,
 	}
+	// A zero sine leaves the skews at +0, since negating +0, or using Sin(-0), would give -0.
+	if s != 0 {
+		m.SkewX = -s
+		m.SkewY = s
+	}
+	return m
 }
 
 // NewSkewMatrix creates a new Matrix that skews by 'sx' and 'sy' degrees.
@@ -126,19 +130,30 @@ func (m Matrix) TransformPoint(p Point) Point {
 
 // Invert returns the inverse of this Matrix. If the Matrix is non-invertible, an identity Matrix is returned.
 func (m Matrix) Invert() Matrix {
-	det := m.ScaleX*m.ScaleY - m.SkewX*m.SkewY
+	// Done in float64, where products of float32 values are exact and no intermediate result can overflow or underflow,
+	// so the determinant is zero only for a singular matrix and an inverse that fits in float32 is not lost.
+	scaleX, skewX, transX := float64(m.ScaleX), float64(m.SkewX), float64(m.TransX)
+	skewY, scaleY, transY := float64(m.SkewY), float64(m.ScaleY), float64(m.TransY)
+	det := scaleX*scaleY - skewX*skewY
 	if det == 0 {
 		return NewIdentityMatrix()
 	}
-	invDet := 1 / det
 	return Matrix{
-		ScaleX: m.ScaleY * invDet,
-		SkewX:  -m.SkewX * invDet,
-		TransX: (m.SkewX*m.TransY - m.ScaleY*m.TransX) * invDet,
-		SkewY:  -m.SkewY * invDet,
-		ScaleY: m.ScaleX * invDet,
-		TransY: (m.SkewY*m.TransX - m.ScaleX*m.TransY) * invDet,
+		ScaleX: invertEntry(scaleY, det),
+		SkewX:  invertEntry(-skewX, det),
+		TransX: invertEntry(skewX*transY-scaleY*transX, det),
+		SkewY:  invertEntry(-skewY, det),
+		ScaleY: invertEntry(scaleX, det),
+		TransY: invertEntry(skewY*transX-scaleX*transY, det),
 	}
+}
+
+// invertEntry returns num/det as a float32, giving +0 rather than -0 for a zero result.
+func invertEntry(num, det float64) float32 {
+	if v := float32(num / det); v != 0 {
+		return v
+	}
+	return 0
 }
 
 // String implements fmt.Stringer.
