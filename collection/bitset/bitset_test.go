@@ -199,6 +199,9 @@ func TestBitSetEqual(t *testing.T) {
 	var bs6 BitSet
 	bs6.Copy(&bs1)
 	c.True(bs1.Equal(&bs6))
+
+	bs1.Copy(&bs1)
+	c.True(bs1.Equal(bs5), "Copy from itself")
 }
 
 func TestBitSetLoad(t *testing.T) {

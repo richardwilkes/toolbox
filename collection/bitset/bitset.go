@@ -33,9 +33,10 @@ func (b *BitSet) Clone() *BitSet {
 
 // Copy the content of 'other' into this BitSet, making them equal.
 func (b *BitSet) Copy(other *BitSet) {
+	data := make([]uint64, len(other.data))
+	copy(data, other.data)
+	b.data = data
 	b.set = other.set
-	b.data = make([]uint64, len(other.data))
-	copy(b.data, other.data)
 }
 
 // Equal returns true if 'other' is non-nil and has the same set bits and underlying storage length as this BitSet.
