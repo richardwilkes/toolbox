@@ -70,19 +70,29 @@ func testConversion[T fixed.Dx](t *testing.T) {
 	// Small source types must not wrap when scaled by the multiplier
 	c.Equal(fixed64.FromInteger[T](2), fixed64.FromInteger[T](int8(2)))
 	c.Equal(fixed64.FromInteger[T](-2), fixed64.FromInteger[T](int8(-2)))
+
+	// Values too large to scale saturate rather than wrapping
+	c.Equal(fixed64.Maximum[T](), fixed64.FromInteger[T](int64(math.MaxInt64)))
+	c.Equal(fixed64.Minimum[T](), fixed64.FromInteger[T](int64(math.MinInt64)))
+	c.Equal(fixed64.Maximum[T](), fixed64.FromInteger[T](uint64(math.MaxUint64)))
 }
 
-// TestFromFloatRounds verifies that FromFloat rounds away float64 representation noise rather than truncating it: a
-// direct float multiply turns 0.29*100 into 28.999999999999996, which truncates to 0.28.
-func TestFromFloatRounds(t *testing.T) {
+// TestFromFloatRoundsToFloatPrecision verifies that FromFloat rounds the float to the decimal digits its type reliably
+// holds before truncating, so representation and arithmetic noise is dropped: 0.29 is held as 0.28999999999999998,
+// which would truncate to 0.28. Digits beyond the fixed-point precision are still truncated rather than rounded.
+func TestFromFloatRoundsToFloatPrecision(t *testing.T) {
 	c := check.New(t)
 	c.Equal("0.29", fixed64.FromFloat[fixed.D2](0.29).String())
 	c.Equal("0.57", fixed64.FromFloat[fixed.D2](0.57).String())
 	c.Equal("0.58", fixed64.FromFloat[fixed.D2](0.58).String())
 	c.Equal("-0.29", fixed64.FromFloat[fixed.D2](-0.29).String())
 	c.Equal("-0.58", fixed64.FromFloat[fixed.D2](-0.58).String())
-	// A value exactly on the (places+1) boundary is truncated at the last representable place, matching fixed128.
 	c.Equal("0.12", fixed64.FromFloat[fixed.D2](0.125).String())
+	c.Equal("970.81", fixed64.FromFloat[fixed.D2](970.8198558012697).String())
+	c.Equal("0.29", fixed64.FromFloat[fixed.D2](float32(0.29)).String())
+	// One ulp below the decimal, as float arithmetic such as 0.3-0.1 produces.
+	c.Equal("0.2", fixed64.FromFloat[fixed.D2](math.Nextafter(0.2, 0)).String())
+	c.Equal("0.8", fixed64.FromFloat[fixed.D2](math.Nextafter32(0.8, 0)).String())
 }
 
 // TestFromFloatMatchesFixed128 verifies that fixed64.FromFloat and fixed128.FromFloat agree across precisions and many
@@ -195,6 +205,7 @@ func testMulDiv[T fixed.Dx](t *testing.T) {
 	c.Equal("0.9", pointThree.Mul(fixed64.FromInteger[T](3)).String())
 	c.Equal("-0.9", negativePointThree.Mul(fixed64.FromInteger[T](3)).String())
 	c.Equal(fixed64.Int[T](1), fixed64.Int[T](1).Mul(fixed64.FromInteger[T](1)))
+	c.Panics(func() { fixed64.Int[T](0).Div(0) })
 }
 
 func TestMod(t *testing.T) {
@@ -211,6 +222,8 @@ func testMod[T fixed.Dx](t *testing.T) {
 	c.Equal(fixed64.FromInteger[T](1), fixed64.FromInteger[T](3).Mod(fixed64.FromInteger[T](2)))
 	c.Equal(fixed64.FromStringForced[T]("0.3"), fixed64.FromStringForced[T]("9.3").Mod(fixed64.FromInteger[T](3)))
 	c.Equal(fixed64.FromStringForced[T]("0.1"), fixed64.FromStringForced[T]("3.1").Mod(fixed64.FromStringForced[T]("0.2")))
+	// The quotient, 1e12 divided by the smallest step, does not fit the type.
+	c.Equal(fixed64.Int[T](0), fixed64.FromInteger[T](1000000000000).Mod(fixed64.Int[T](1)))
 }
 
 func TestFloor(t *testing.T) {
@@ -312,6 +325,7 @@ func testAbs[T fixed.Dx](t *testing.T) {
 	c.Equal(fixed64.FromStringForced[T]("0.3333"), fixed64.FromStringForced[T]("-0.3333").Abs())
 	c.Equal(fixed64.FromStringForced[T]("2.6789"), fixed64.FromStringForced[T]("-2.6789").Abs())
 	c.Equal(fixed64.FromInteger[T](3), fixed64.FromInteger[T](-3).Abs())
+	c.Equal(fixed64.Maximum[T](), fixed64.Minimum[T]().Abs())
 }
 
 func TestComma(t *testing.T) {
@@ -335,7 +349,14 @@ func testJSON[T fixed.Dx](t *testing.T) {
 	for i := -25000; i < 25001; i += 13 {
 		testJSONActual(t, fixed64.FromInteger[T](i))
 	}
-	testJSONActual(t, fixed64.FromInteger[T, int64](1844674407371259000))
+	testJSONActual(t, fixed64.Maximum[T]())
+	testJSONActual(t, fixed64.Minimum[T]())
+
+	// A null leaves the existing value in place.
+	c := check.New(t)
+	e := embedded[T]{Field: fixed64.FromInteger[T](3)}
+	c.NoError(json.Unmarshal([]byte(`{"Field":null}`), &e))
+	c.Equal(fixed64.FromInteger[T](3), e.Field)
 }
 
 type embedded[T fixed.Dx] struct {
@@ -367,7 +388,8 @@ func testYAML[T fixed.Dx](t *testing.T) {
 	for i := -25000; i < 25001; i += 13 {
 		testYAMLActual(t, fixed64.FromInteger[T](i))
 	}
-	testYAMLActual(t, fixed64.FromInteger[T, int64](1844674407371259000))
+	testYAMLActual(t, fixed64.Maximum[T]())
+	testYAMLActual(t, fixed64.Minimum[T]())
 }
 
 func testYAMLActual[T fixed.Dx](t *testing.T, v fixed64.Int[T]) {
@@ -441,6 +463,15 @@ func TestAs(t *testing.T) {
 	testAs[fixed.D4](t)
 	testAs[fixed.D5](t)
 	testAs[fixed.D6](t)
+
+	// Above 2^53 the raw value is not exact as a float64, so converting it before dividing rounds twice.
+	c := check.New(t)
+	c.Equal(2.8013686100850827, fixed64.FromStringForced[fixed.D16]("2.8013686100850827").AsFloat[float64]())
+
+	// The float64 nearest each of these lies halfway between two float32 values, so converting that float64 rounds a
+	// second time, to the even neighbor rather than the nearer one.
+	c.Equal(float32(17.4275), fixed64.FromStringForced[fixed.D14]("17.42750072479248").AsFloat[float32]())
+	c.Equal(float32(1.3463165e13), fixed64.FromStringForced[fixed.D4]("13463165861887.9998").AsFloat[float32]())
 }
 
 func testAs[T fixed.Dx](t *testing.T) {
@@ -508,11 +539,23 @@ func testCheckedAs[T fixed.Dx](t *testing.T) {
 	_, err = fixed64.FromInteger[T](16777217).AsFloatChecked[float32]()
 	c.HasError(err)
 
+	// 2^27 is exact in a float32, though its shortest decimal form is 134217730.
+	f32Result, err := fixed64.FromInteger[T](134217728).AsFloatChecked[float32]()
+	c.NoError(err)
+	c.Equal(float32(134217728), f32Result)
+
+	// 0.1 has no exact binary representation.
+	_, err = fixed64.FromStringForced[T]("0.1").AsFloatChecked[float64]()
+	c.HasError(err)
+
 	smallResult, err := fixed64.FromInteger[T](100).AsIntegerChecked[int8]()
 	c.NoError(err)
 	c.Equal(int8(100), smallResult)
 
 	_, err = fixed64.FromInteger[T](200).AsIntegerChecked[int8]()
+	c.HasError(err)
+
+	_, err = fixed64.FromInteger[T](-5).AsIntegerChecked[uint]()
 	c.HasError(err)
 }
 
@@ -654,6 +697,18 @@ func testFromStringEdgeCases[T fixed.Dx](t *testing.T) {
 	_, err = fixed64.FromString[T]("123.abc")
 	c.HasError(err)
 
+	// Junk past the type's precision is still rejected.
+	_, err = fixed64.FromString[T]("1.23abc")
+	c.HasError(err)
+
+	// Errors quote the caller's input.
+	_, err = fixed64.FromString[T]("12.x3")
+	c.HasError(err)
+	c.Contains(err.Error(), "12.x3")
+	_, err = fixed64.FromString[T]("-abc")
+	c.HasError(err)
+	c.Contains(err.Error(), "-abc")
+
 	val, err = fixed64.FromString[T]("-0")
 	c.NoError(err)
 	c.Equal("0", val.String())
@@ -775,6 +830,7 @@ func TestFromStringOutOfRangeReportsAndSaturates(t *testing.T) {
 		{str: "-999999999999999999999", want: minimum}, //
 		{str: "1000000000000000.5", want: maximum},     // overflows via the fractional path
 		{str: "-1000000000000000.5", want: minimum},    //
+		{str: "1e99999999999999999999", want: maximum}, // exponent too large for an int64
 	} {
 		v, err := fixed64.FromString[fixed.D4](tc.str)
 		c.HasError(err, "%q should be reported as out of range", tc.str)
@@ -783,7 +839,7 @@ func TestFromStringOutOfRangeReportsAndSaturates(t *testing.T) {
 	}
 
 	// A malformed string is a different failure: there is no nearest value, so it stays 0.
-	for _, str := range []string{"abc", "1.2.3", ""} {
+	for _, str := range []string{"abc", "1.2.3", "", "1e99999999999999999999x", "-", "+", ".", "-.", ","} {
 		v, err := fixed64.FromString[fixed.D4](str)
 		c.HasError(err, "%q should be rejected", str)
 		c.Equal(fixed64.Int[fixed.D4](0), v, "%q", str)
@@ -797,6 +853,11 @@ func TestFromStringOutOfRangeReportsAndSaturates(t *testing.T) {
 	}{
 		{str: "1e5", want: fixed64.FromInteger[fixed.D4](100000)},
 		{str: "-1.5e2", want: fixed64.FromStringForced[fixed.D4]("-150")},
+		// The exponent form is parsed exactly and truncated, as the plain form is.
+		{str: "0.1299999e0", want: fixed64.FromStringForced[fixed.D4]("0.1299")},
+		{str: "123456789012345.6789e0", want: fixed64.FromStringForced[fixed.D4]("123456789012345.6789")},
+		{str: "0.001e1", want: fixed64.FromStringForced[fixed.D4]("0.01")},
+		{str: "1e-99999999999999999999", want: 0},
 		{str: maximum.String(), want: maximum},
 		{str: minimum.String(), want: minimum},
 	} {

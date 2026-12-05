@@ -59,90 +59,99 @@ func multiplier[T fixed.Dx]() num128.Int {
 
 // FromInteger creates a new value.
 func FromInteger[T fixed.Dx, FROM xmath.Integer](value FROM) Int[T] {
-	var t T
-	return Int[T]{data: num128.IntFrom64(int64(value)).Mul(num128.IntFrom64(t.Multiplier()))}
-}
-
-// FromFloat creates a new value. A value whose magnitude is too large for the type to hold saturates to Maximum() or
-// Minimum(), as an infinity does; NaN converts to 0.
-func FromFloat[T fixed.Dx, FROM xmath.Float](value FROM) Int[T] {
-	f, _ := fromFloat[T](float64(value)) //nolint:errcheck // The saturated value is the documented result
-	return f
-}
-
-// fromFloat converts a float64, returning the saturated value along with an error when it is outside the range the
-// type can represent, so FromFloat can accept the saturation while FromString reports it.
-func fromFloat[T fixed.Dx](value float64) (Int[T], error) {
-	switch {
-	case math.IsNaN(value):
-		// big.Float.SetFloat64 panics on NaN.
-		return Int[T]{}, errs.New("NaN is not a valid value")
-	case math.IsInf(value, 1):
-		return Maximum[T](), errs.New("value out of range: +Inf")
-	case math.IsInf(value, -1):
-		return Minimum[T](), errs.New("value out of range: -Inf")
+	// A negative value fits in an int64 and any other in a uint64; converting every value through int64 would wrap
+	// unsigned values of 2^63 or more.
+	v := num128.IntFromUint64(uint64(value))
+	if value < 0 {
+		v = num128.IntFrom64(int64(value))
 	}
-	// Text('f') never emits an exponent, so this cannot recurse back through FromString's exponent path.
-	return FromString[T](new(big.Float).SetPrec(128).SetFloat64(value).Text('f', MaxDecimalDigits[T]()+1))
+	return Int[T]{data: v.Mul(multiplier[T]())}
 }
+
+// FromFloat creates a new value. The float is first rounded to the significant decimal digits its type reliably holds
+// (15 for a float64, 6 for a float32), so that representation and arithmetic noise is not truncated into the result:
+// 0.29 becomes 0.29 rather than 0.28. The rounded value is then truncated, so 0.299 becomes 0.29 at two decimal places.
+// A value whose magnitude is too large for the type to hold saturates to Maximum() or Minimum(), as an infinity does;
+// NaN converts to 0.
+func FromFloat[T fixed.Dx, FROM xmath.Float](value FROM) Int[T] {
+	f := float64(value)
+	switch {
+	case math.IsNaN(f):
+		return Int[T]{}
+	case math.IsInf(f, 1):
+		return Maximum[T]()
+	case math.IsInf(f, -1):
+		return Minimum[T]()
+	}
+	bits, digits := 64, 15
+	if reflect.TypeOf(value).Bits() == 32 {
+		bits, digits = 32, 6
+	}
+	return FromStringForced[T](strconv.FormatFloat(f, 'g', digits, bits))
+}
+
+// maxIntegerDigits bounds the integer digits of any Int[T]: the magnitude of num128.MinInt has 39.
+const maxIntegerDigits = 39
 
 // FromString creates a new value from a string. An out-of-range value returns an error along with the saturated bound,
-// so a caller that ignores the error (such as FromStringForced) still gets the nearest representable value.
+// so a caller that ignores the error (such as FromStringForced) still gets the nearest representable value. An exponent
+// is applied exactly before the value is truncated.
 func FromString[T fixed.Dx](str string) (Int[T], error) {
 	if str == "" {
 		return Int[T]{}, errs.New("empty string is not valid")
 	}
-	str = strings.ReplaceAll(str, ",", "")
-	if strings.ContainsAny(str, "Ee") {
-		// An exponent isn't strictly valid input, but try to convert it anyway. A range error from ParseFloat still
-		// yields an infinity, which fromFloat saturates, so only a malformed value is rejected here.
-		f, err := strconv.ParseFloat(str, 64)
-		if err != nil && !errors.Is(err, strconv.ErrRange) {
-			return Int[T]{}, errs.Wrap(err)
-		}
-		v, ferr := fromFloat[T](f)
-		if ferr != nil {
-			return v, errs.Newf("value out of range: %s", str)
-		}
-		return v, nil
-	}
-	parts := strings.SplitN(str, ".", 2)
+	s := strings.ReplaceAll(str, ",", "")
 	var neg bool
-	value := new(big.Int)
-	fraction := new(big.Int)
-	var t T
-	switch parts[0] {
-	case "", "+", "+0":
-		// Zero, non-negative integer portion (e.g. "+.5", "+", ".5").
-	case "-", "-0":
+	switch {
+	case strings.HasPrefix(s, "-"):
 		neg = true
-	default:
-		if _, ok := value.SetString(parts[0], 10); !ok {
+		s = s[1:]
+	case strings.HasPrefix(s, "+"):
+		s = s[1:]
+	}
+	mantissa, exponent, hasExponent := s, "", false
+	if i := strings.IndexAny(s, "Ee"); i >= 0 {
+		mantissa, exponent, hasExponent = s[:i], s[i+1:], true
+	}
+	intPart, fracPart, _ := strings.Cut(mantissa, ".")
+	// ParseInt reports a range error without checking the characters after the overflow, so check the exponent first.
+	if (intPart == "" && fracPart == "") || !isDigits(intPart) || !isDigits(fracPart) ||
+		(hasExponent && !isDigits(strings.TrimLeft(exponent, "+-"))) {
+		return Int[T]{}, errs.Newf("invalid value: %s", str)
+	}
+	places := MaxDecimalDigits[T]()
+	var tooBig bool
+	if hasExponent {
+		// An exponent isn't strictly valid input, but apply it anyway. ParseInt clamps one too large for an int64,
+		// which still yields the right result.
+		exp, err := strconv.ParseInt(exponent, 10, 64)
+		if err != nil && !errors.Is(err, strconv.ErrRange) {
 			return Int[T]{}, errs.Newf("invalid value: %s", str)
 		}
-		if value.Sign() < 0 {
-			neg = true
-			value.Neg(value)
-		}
-		value.Mul(value, big.NewInt(t.Multiplier()))
+		intPart, fracPart, tooBig = shiftDecimal(intPart, fracPart, exp, places)
 	}
-	if len(parts) > 1 {
-		cutoff := 1 + MaxDecimalDigits[T]()
-		var buffer strings.Builder
-		buffer.WriteString("1")
-		buffer.WriteString(parts[1])
-		for buffer.Len() < cutoff {
-			buffer.WriteString("0")
+	// Bound the length before big.Int, whose parsing is quadratic, sees the integer part.
+	intPart = strings.TrimLeft(intPart, "0")
+	if tooBig || len(intPart) > maxIntegerDigits {
+		if neg {
+			return Minimum[T](), errs.Newf("value out of range: %s", str)
 		}
-		frac := buffer.String()
-		if len(frac) > cutoff {
-			frac = frac[:cutoff]
-		}
-		if _, ok := fraction.SetString(frac, 10); !ok {
+		return Maximum[T](), errs.Newf("value out of range: %s", str)
+	}
+	value := new(big.Int)
+	if intPart != "" {
+		if _, ok := value.SetString(intPart, 10); !ok {
 			return Int[T]{}, errs.Newf("invalid value: %s", str)
 		}
-		value.Add(value, fraction).Sub(value, big.NewInt(t.Multiplier()))
 	}
+	var fraction int64
+	for i := range places {
+		fraction *= 10
+		if i < len(fracPart) {
+			fraction += int64(fracPart[i] - '0')
+		}
+	}
+	value.Mul(value, multiplier[T]().AsBigInt()).Add(value, big.NewInt(fraction))
 	if neg {
 		value.Neg(value)
 	}
@@ -152,6 +161,42 @@ func FromString[T fixed.Dx](str string) (Int[T], error) {
 		return Int[T]{data: num128.IntFromBigInt(value)}, errs.Newf("value out of range: %s", str)
 	}
 	return Int[T]{data: num128.IntFromBigInt(value)}, nil
+}
+
+func isDigits(s string) bool {
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// shiftDecimal returns the integer and fractional digits of intPart.fracPart × 10^exp, where both parts hold only
+// digits. tooBig reports a value with more than maxIntegerDigits integer digits. Neither the work nor the result grows
+// with exp: a value too large is only reported, and one too small to show in places digits becomes 0.
+func shiftDecimal(intPart, fracPart string, exp int64, places int) (newInt, newFrac string, tooBig bool) {
+	digits := strings.TrimLeft(intPart+fracPart, "0")
+	if digits == "" {
+		return "", "", false
+	}
+	// The value is 0.digits × 10^point.
+	point := len(digits) - len(fracPart)
+	switch {
+	case exp > int64(maxIntegerDigits-point):
+		return "", "", true
+	case exp <= int64(-places-point):
+		return "", "", false
+	}
+	point += int(exp)
+	switch {
+	case point <= 0:
+		return "", strings.Repeat("0", -point) + digits, false
+	case point >= len(digits):
+		return digits + strings.Repeat("0", point-len(digits)), "", false
+	default:
+		return digits[:point], digits[point:], false
+	}
 }
 
 // FromStringForced creates a new value from a string, discarding any error. A malformed string yields 0, while an
@@ -183,9 +228,16 @@ func AsFloat[T fixed.Dx, TO xmath.Float](f Int[T]) TO {
 // AsFloat returns the equivalent value in the destination type.
 func (f Int[T]) AsFloat[TO xmath.Float]() TO {
 	var t T
-	fixed64, _ := new(big.Float).SetPrec(128).Quo(f.data.AsBigFloat(),
-		new(big.Float).SetPrec(128).SetInt(big.NewInt(t.Multiplier()))).Float64()
-	return TO(fixed64)
+	// Rounding the quotient to 128 bits never changes which float32 or float64 is nearest it.
+	q := new(big.Float).SetPrec(128).Quo(f.data.AsBigFloat(),
+		new(big.Float).SetPrec(128).SetInt(big.NewInt(t.Multiplier())))
+	if reflect.TypeFor[TO]().Bits() == 32 {
+		// Going through a float64 would round twice, and can miss the nearest float32.
+		f32, _ := q.Float32()
+		return TO(f32)
+	}
+	f64, _ := q.Float64()
+	return TO(f64)
 }
 
 // AsIntegerChecked is the same as AsInteger(), except that it returns an error if the value cannot be represented
@@ -217,11 +269,9 @@ func AsFloatChecked[T fixed.Dx, TO xmath.Float](f Int[T]) (TO, error) {
 // AsFloatChecked is the same as AsFloat(), except that it returns an error if the value cannot be represented exactly
 // in the requested destination type.
 func (f Int[T]) AsFloatChecked[TO xmath.Float]() (TO, error) {
-	var t T
-	fixed64, _ := new(big.Float).SetPrec(128).Quo(f.data.AsBigFloat(),
-		new(big.Float).SetPrec(128).SetInt(big.NewInt(t.Multiplier()))).Float64()
-	n := TO(fixed64)
-	if strconv.FormatFloat(float64(n), 'f', -1, reflect.TypeOf(n).Bits()) != f.String() {
+	n := f.AsFloat[TO]()
+	exact := new(big.Rat).SetFrac(f.data.AsBigInt(), multiplier[T]().AsBigInt())
+	if r := new(big.Rat).SetFloat64(float64(n)); r == nil || r.Cmp(exact) != 0 {
 		return 0, fixed.ErrDoesNotFitInRequestedType
 	}
 	return n, nil
@@ -286,16 +336,24 @@ func saturatedFromBig[T fixed.Dx](v *big.Int) Int[T] {
 // Mod returns the remainder after subtracting all full multiples of the passed-in value. The result has the sign of
 // this value, as with Go's % operator.
 func (f Int[T]) Mod(value Int[T]) Int[T] {
-	return f.Sub(value.Mul(f.Div(value).Trunc()))
+	return Int[T]{data: f.data.Mod(value.data)}
 }
 
-// Neg negates this value, returning a new value.
+// Neg negates this value, returning a new value. Because Minimum() has no positive counterpart, its negation saturates
+// to Maximum().
 func (f Int[T]) Neg() Int[T] {
+	if f.data == num128.MinInt {
+		return Maximum[T]()
+	}
 	return Int[T]{data: f.data.Neg()}
 }
 
-// Abs returns the absolute value of this value.
+// Abs returns the absolute value of this value. Because Minimum() has no positive counterpart, its absolute value
+// saturates to Maximum().
 func (f Int[T]) Abs() Int[T] {
+	if f.data == num128.MinInt {
+		return Maximum[T]()
+	}
 	return Int[T]{data: f.data.Abs()}
 }
 
@@ -478,8 +536,11 @@ func (f Int[T]) MarshalJSON() ([]byte, error) {
 	return []byte(f.String()), nil
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
+// UnmarshalJSON implements json.Unmarshaler. A JSON null leaves the value unchanged.
 func (f *Int[T]) UnmarshalJSON(in []byte) error {
+	if string(in) == "null" {
+		return nil
+	}
 	v, err := FromString[T](xstrings.Unquote(string(in)))
 	if err != nil {
 		return err

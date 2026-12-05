@@ -15,6 +15,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/richardwilkes/toolbox/v2/check"
 	"github.com/richardwilkes/toolbox/v2/fixed"
@@ -23,7 +24,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// TestFromStringLeadingPlus verifies that a leading "+" with an empty integer part (e.g. "+.5", "+") is accepted, as
+// TestFromStringLeadingPlus verifies that a leading "+" with an empty integer part (e.g. "+.5") is accepted, as
 // fixed64.FromString accepts it, rather than failing the underlying big.Int parse.
 func TestFromStringLeadingPlus(t *testing.T) {
 	c := check.New(t)
@@ -32,7 +33,6 @@ func TestFromStringLeadingPlus(t *testing.T) {
 		want string
 	}{
 		{in: "+.5", want: "0.5"},
-		{in: "+", want: "0"},
 		{in: "+0", want: "0"},
 		{in: "+0.5", want: "0.5"},
 		{in: "+5", want: "5"},
@@ -107,6 +107,16 @@ func testConversion[T fixed.Dx](t *testing.T) {
 	c.Equal("-1", fixed128.FromFloat[T](-1.00000049).String())
 	c.Equal("-1", fixed128.FromFloat[T](-1.0000005).String())
 	c.Equal("-1", fixed128.FromFloat[T](-1.0000009).String())
+	nineFill := strings.Repeat("9", fixed128.MaxDecimalDigits[T]()-1)
+	c.Equal("0.1"+nineFill, fixed128.FromFloat[T](0.1999999).String())
+	c.Equal("-0.1"+nineFill, fixed128.FromFloat[T](-0.1999999).String())
+	// A float32 is rounded at its own precision, not that of its float64 widening (0.28999999165534973).
+	if fixed128.MaxDecimalDigits[T]() > 1 {
+		c.Equal("0.29", fixed128.FromFloat[T](float32(0.29)).String())
+	}
+	// One ulp below the decimal, as float arithmetic such as 0.3-0.1 produces.
+	c.Equal("0.2", fixed128.FromFloat[T](math.Nextafter(0.2, 0)).String())
+	c.Equal("0.8", fixed128.FromFloat[T](math.Nextafter32(0.8, 0)).String())
 	zeroFill := strings.Repeat("0", fixed128.MaxDecimalDigits[T]()-1)
 	c.Equal("0."+zeroFill+"4", fixed128.FromStringForced[T]("0."+zeroFill+"405").String())
 	c.Equal("-0."+zeroFill+"4", fixed128.FromStringForced[T]("-0."+zeroFill+"405").String())
@@ -191,6 +201,10 @@ func testMod[T fixed.Dx](t *testing.T) {
 	c.Equal(fixed128.FromInteger[T](1), fixed128.FromInteger[T](3).Mod(fixed128.FromInteger[T](2)))
 	c.Equal(fixed128.FromStringForced[T]("0.3"), fixed128.FromStringForced[T]("9.3").Mod(fixed128.FromInteger[T](3)))
 	c.Equal(fixed128.FromStringForced[T]("0.1"), fixed128.FromStringForced[T]("3.1").Mod(fixed128.FromStringForced[T]("0.2")))
+	// The quotient of these is far outside the type's range, but the remainder is not.
+	unit := fixed128.FromStringForced[T]("0." + strings.Repeat("0", fixed128.MaxDecimalDigits[T]()-1) + "1")
+	c.Equal(fixed128.Int[T]{}, fixed128.Maximum[T]().Mod(unit))
+	c.Equal(fixed128.Int[T]{}, fixed128.Minimum[T]().Mod(unit))
 }
 
 func TestFloor(t *testing.T) {
@@ -292,6 +306,7 @@ func testAbs[T fixed.Dx](t *testing.T) {
 	c.Equal(fixed128.FromStringForced[T]("0.3333"), fixed128.FromStringForced[T]("-0.3333").Abs())
 	c.Equal(fixed128.FromStringForced[T]("2.6789"), fixed128.FromStringForced[T]("-2.6789").Abs())
 	c.Equal(fixed128.FromInteger[T](3), fixed128.FromInteger[T](-3).Abs())
+	c.Equal(fixed128.Maximum[T](), fixed128.Minimum[T]().Abs())
 }
 
 func TestNeg(t *testing.T) {
@@ -311,6 +326,7 @@ func testNeg[T fixed.Dx](t *testing.T) {
 	c.Equal(fixed128.FromStringForced[T]("0.3333"), fixed128.FromStringForced[T]("-0.3333").Neg())
 	c.Equal(fixed128.FromStringForced[T]("2.6789"), fixed128.FromStringForced[T]("-2.6789").Neg())
 	c.Equal(fixed128.FromInteger[T](3), fixed128.FromInteger[T](-3).Neg())
+	c.Equal(fixed128.Maximum[T](), fixed128.Minimum[T]().Neg())
 }
 
 func TestComparisons(t *testing.T) {
@@ -368,6 +384,12 @@ func testJSON[T fixed.Dx](t *testing.T) {
 		testJSONActual(t, fixed128.FromInteger[T](i))
 	}
 	testJSONActual(t, fixed128.FromInteger[T, int64](1844674407371259000))
+
+	// A JSON null leaves the value unchanged.
+	c := check.New(t)
+	e := embedded[T]{Field: fixed128.FromInteger[T](7)}
+	c.NoError(json.Unmarshal([]byte(`{"Field":null}`), &e))
+	c.Equal(fixed128.FromInteger[T](7), e.Field)
 }
 
 type embedded[T fixed.Dx] struct {
@@ -473,6 +495,11 @@ func TestAs(t *testing.T) {
 	testAs[fixed.D4](t)
 	testAs[fixed.D5](t)
 	testAs[fixed.D6](t)
+
+	// The float64 nearest this lies halfway between two float32 values, so converting that float64 rounds a second time,
+	// to the even neighbor rather than the nearer one.
+	c := check.New(t)
+	c.Equal(float32(17.4275), fixed128.FromStringForced[fixed.D14]("17.42750072479248").AsFloat[float32]())
 }
 
 func testAs[T fixed.Dx](t *testing.T) {
@@ -525,6 +552,16 @@ func testCheckedAs[T fixed.Dx](t *testing.T) {
 	_, err = fracVal.AsIntegerChecked[int]()
 	c.HasError(err)
 
+	_, err = fixed128.FromInteger[T](-1).AsIntegerChecked[uint64]()
+	c.HasError(err)
+
+	// Unsigned values beyond the int64 range fit in 128 bits and convert back exactly.
+	maxUint64 := fixed128.FromInteger[T](uint64(math.MaxUint64))
+	c.Equal("18446744073709551615", maxUint64.String())
+	uintResult, err := maxUint64.AsIntegerChecked[uint64]()
+	c.NoError(err)
+	c.Equal(uint64(math.MaxUint64), uintResult)
+
 	floatResult, err = fracVal.AsFloatChecked[float64]()
 	c.NoError(err)
 	c.True(floatResult > 42.4 && floatResult < 42.6)
@@ -537,6 +574,14 @@ func testCheckedAs[T fixed.Dx](t *testing.T) {
 
 	// 2^24+1 is the smallest positive integer a float32 cannot represent exactly.
 	_, err = fixed128.FromInteger[T](16777217).AsFloatChecked[float32]()
+	c.HasError(err)
+
+	floatResult, err = fixed128.FromInteger[T](int64(1) << 60).AsFloatChecked[float64]()
+	c.NoError(err)
+	c.Equal(float64(int64(1)<<60), floatResult)
+
+	// No binary float holds 0.1 exactly.
+	_, err = fixed128.FromStringForced[T]("0.1").AsFloatChecked[float64]()
 	c.HasError(err)
 }
 
@@ -676,6 +721,18 @@ func testFromStringEdgeCases[T fixed.Dx](t *testing.T) {
 	_, err = fixed128.FromString[T]("123.abc")
 	c.HasError(err)
 
+	// Fractional text past the type's precision is still validated.
+	_, err = fixed128.FromString[T]("1.2.3")
+	c.HasError(err)
+
+	_, err = fixed128.FromString[T]("1.0000000x")
+	c.HasError(err)
+
+	// Errors quote the caller's input, commas included.
+	_, err = fixed128.FromString[T]("1,2x")
+	c.HasError(err)
+	c.Contains(err.Error(), "1,2x")
+
 	val, err = fixed128.FromString[T]("-0")
 	c.NoError(err)
 	c.Equal("0", val.String())
@@ -689,6 +746,10 @@ func testFromStringEdgeCases[T fixed.Dx](t *testing.T) {
 	c.Equal("0.5", val.String())
 
 	val, err = fixed128.FromString[T]("-.5")
+	c.NoError(err)
+	c.Equal("-0.5", val.String())
+
+	val, err = fixed128.FromString[T]("-00.5")
 	c.NoError(err)
 	c.Equal("-0.5", val.String())
 
@@ -765,6 +826,8 @@ func TestFromStringOutOfRangeReportsAndSaturates(t *testing.T) {
 		{str: "-1e400", want: minimum},
 		{str: "99999999999999999999999999999999999999999", want: maximum},
 		{str: "-99999999999999999999999999999999999999999", want: minimum},
+		{str: "1e1000000000", want: maximum},
+		{str: "-1e99999999999999999999", want: minimum},
 	} {
 		v, err := fixed128.FromString[fixed.D4](tc.str)
 		c.HasError(err, "%q should be reported as out of range", tc.str)
@@ -772,11 +835,23 @@ func TestFromStringOutOfRangeReportsAndSaturates(t *testing.T) {
 		c.Equal(tc.want, fixed128.FromStringForced[fixed.D4](tc.str), "%q forced", tc.str)
 	}
 
+	// Rejecting a huge number takes time linear in its length; parsing it with big.Int first took seconds.
+	start := time.Now()
+	huge, hugeErr := fixed128.FromString[fixed.D4](strings.Repeat("9", 2_000_000))
+	elapsed := time.Since(start)
+	c.HasError(hugeErr)
+	c.Equal(maximum, huge)
+	c.True(elapsed < 500*time.Millisecond, "took %v", elapsed)
+
 	// A malformed string has no nearest value, so it stays 0.
-	for _, str := range []string{"abc", ""} {
+	for _, str := range []string{
+		"abc", "", "1e99999999999999999999x", "0e99999999999999999999x", "1e-99999999999999999999junk",
+		"-", "+", ".", "-.", ",",
+	} {
 		v, err := fixed128.FromString[fixed.D4](str)
 		c.HasError(err, "%q should be rejected", str)
 		c.Equal(fixed128.Int[fixed.D4]{}, v, "%q", str)
+		c.Equal(fixed128.Int[fixed.D4]{}, fixed128.FromStringForced[fixed.D4](str), "%q forced", str)
 	}
 
 	// Values within range are unaffected, including the extremes themselves.
@@ -785,6 +860,11 @@ func TestFromStringOutOfRangeReportsAndSaturates(t *testing.T) {
 		want fixed128.Int[fixed.D4]
 	}{
 		{str: "1e5", want: fixed128.FromInteger[fixed.D4](100000)},
+		{str: "1e23", want: fixed128.FromStringForced[fixed.D4]("100000000000000000000000")},
+		{str: "-1.5e25", want: fixed128.FromStringForced[fixed.D4]("-15000000000000000000000000")},
+		{str: "123456e-6", want: fixed128.FromStringForced[fixed.D4]("0.1234")},
+		{str: "0e1000000000", want: fixed128.Int[fixed.D4]{}},
+		{str: "1e-1000000000", want: fixed128.Int[fixed.D4]{}},
 		{str: maximum.String(), want: maximum},
 		{str: minimum.String(), want: minimum},
 	} {

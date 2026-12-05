@@ -28,6 +28,16 @@ func TestFraction(t *testing.T) {
 	c.Equal(fixed64.FromInteger[fixed.D4](5), fixed64.NewFraction[fixed.D4]("5/1").Value())
 	c.Equal(fixed64.FromInteger[fixed.D4](-5), fixed64.NewFraction[fixed.D4]("-5/1").Value())
 	c.Equal(fixed64.FromInteger[fixed.D4](-5), fixed64.NewFraction[fixed.D4]("5/-1").Value())
+
+	// A malformed part becomes 0, which only NewFractionChecked reports.
+	c.Equal(fixed64.FromInteger[fixed.D4](0), fixed64.NewFraction[fixed.D4]("1 1/2").Value())
+	_, err := fixed64.NewFractionChecked[fixed.D4]("1 1/2")
+	c.HasError(err)
+	_, err = fixed64.NewFractionChecked[fixed.D4]("1/x")
+	c.HasError(err)
+	f, err := fixed64.NewFractionChecked[fixed.D4]("-1/-3")
+	c.NoError(err)
+	c.Equal(fixed64.NewFraction[fixed.D4]("-1/-3"), f)
 }
 
 func TestFractionFunctions(t *testing.T) {
@@ -74,6 +84,12 @@ func testFractionFunctions[T fixed.Dx](t *testing.T) {
 	c.Equal(posFrac, unmarshaled)
 
 	c.HasError(unmarshaled.UnmarshalJSON([]byte("invalid json")))
+
+	// A malformed fraction and a null both leave the existing value in place.
+	c.HasError(json.Unmarshal([]byte(`"abc"`), &unmarshaled))
+	c.Equal(posFrac, unmarshaled)
+	c.NoError(json.Unmarshal([]byte(`null`), &unmarshaled))
+	c.Equal(posFrac, unmarshaled)
 }
 
 func TestFractionArithmeticAndSimplify(t *testing.T) {

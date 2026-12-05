@@ -22,7 +22,8 @@ type Fraction[T fixed.Dx] struct {
 	Denominator Int[T]
 }
 
-// NewFraction creates a new fractional value from a string.
+// NewFraction creates a new fractional value from a string. Each part is parsed as by FromStringForced, so a malformed
+// part becomes 0 and an out-of-range one saturates; use NewFractionChecked to detect either.
 func NewFraction[T fixed.Dx](s string) Fraction[T] {
 	parts := strings.SplitN(s, "/", 2)
 	f := Fraction[T]{
@@ -33,6 +34,24 @@ func NewFraction[T fixed.Dx](s string) Fraction[T] {
 		f.Denominator = FromStringForced[T](strings.TrimSpace(parts[1]))
 	}
 	return f
+}
+
+// NewFractionChecked is the same as NewFraction(), except that it also returns an error if either part is malformed or
+// out of range, reporting the numerator's first. The fraction returned alongside the error is the one NewFraction()
+// returns.
+func NewFractionChecked[T fixed.Dx](s string) (Fraction[T], error) {
+	parts := strings.SplitN(s, "/", 2)
+	f := Fraction[T]{Denominator: FromInteger[T](1)}
+	var err error
+	f.Numerator, err = FromString[T](strings.TrimSpace(parts[0]))
+	if len(parts) > 1 {
+		var derr error
+		f.Denominator, derr = FromString[T](strings.TrimSpace(parts[1]))
+		if err == nil {
+			err = derr
+		}
+	}
+	return f, err
 }
 
 // Normalize the fraction, turning one with a zero denominator into 0/1 and ensuring a positive denominator.
@@ -81,13 +100,20 @@ func (f Fraction[T]) MarshalJSON() ([]byte, error) {
 	return json.Marshal(f.String())
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
+// UnmarshalJSON implements json.Unmarshaler. A JSON null leaves the value unchanged, as does an error.
 func (f *Fraction[T]) UnmarshalJSON(in []byte) error {
+	if string(in) == "null" {
+		return nil
+	}
 	var s string
 	if err := json.Unmarshal(in, &s); err != nil {
 		return err
 	}
-	*f = NewFraction[T](s)
-	f.Normalize()
+	v, err := NewFractionChecked[T](s)
+	if err != nil {
+		return err
+	}
+	v.Normalize()
+	*f = v
 	return nil
 }
