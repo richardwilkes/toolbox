@@ -31,6 +31,8 @@ func TestFirstN(t *testing.T) {
 		{In: "aécd", N: 5, Out: "aécd"},
 		{In: "aécd", N: 0, Out: ""},
 		{In: "aécd", N: -1, Out: ""},
+		{In: "ab\xff", N: 3, Out: "ab\xff"},
+		{In: "a\xffbc", N: 2, Out: "a\xff"},
 	}
 	c := check.New(t)
 	for i, one := range table {
@@ -52,6 +54,8 @@ func TestLastN(t *testing.T) {
 		{In: "aécd", N: 5, Out: "aécd"},
 		{In: "aécd", N: 0, Out: ""},
 		{In: "aécd", N: -1, Out: ""},
+		{In: "\xffab", N: 3, Out: "\xffab"},
+		{In: "ab\xffc", N: 2, Out: "\xffc"},
 	}
 	c := check.New(t)
 	for i, one := range table {

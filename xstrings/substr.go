@@ -9,16 +9,20 @@
 
 package xstrings
 
+import "unicode/utf8"
+
 // FirstN returns the first n runes of a string.
 func FirstN(s string, n int) string {
 	if n < 1 {
 		return ""
 	}
-	r := []rune(s)
-	if n > len(r) {
-		return s
+	for i := range s {
+		if n == 0 {
+			return s[:i]
+		}
+		n--
 	}
-	return string(r[:n])
+	return s
 }
 
 // LastN returns the last n runes of a string.
@@ -26,11 +30,12 @@ func LastN(s string, n int) string {
 	if n < 1 {
 		return ""
 	}
-	r := []rune(s)
-	if n > len(r) {
-		return s
+	i := len(s)
+	for ; n > 0 && i > 0; n-- {
+		_, size := utf8.DecodeLastRuneInString(s[:i])
+		i -= size
 	}
-	return string(r[len(r)-n:])
+	return s[i:]
 }
 
 // Truncate the string to count runes, keeping the start if keepFirst is true or the end if not. If anything is
