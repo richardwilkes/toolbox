@@ -49,6 +49,30 @@ func TestToCamelCaseWithExceptions(t *testing.T) {
 	c.Equal("OneURLTwo", xstrings.ToCamelCaseWithExceptions("one_url_two", xstrings.StdAllCaps))
 
 	c.Equal("URLID", xstrings.ToCamelCaseWithExceptions("url_id", xstrings.StdAllCaps))
+
+	c.Equal("IDÉtat", xstrings.ToCamelCaseWithExceptions("id_état", xstrings.StdAllCaps))
+
+	c.Equal("ID1", xstrings.ToCamelCaseWithExceptions("id_1", xstrings.StdAllCaps))
+
+	c.Equal("ID世界", xstrings.ToCamelCaseWithExceptions("id_世界", xstrings.StdAllCaps))
+
+	// A word whose first rune is uncased matches only at the start of the input or after an underscore
+	twoDCaps := xstrings.MustNewAllCaps("2d")
+	c.Equal("Vec2d", xstrings.ToCamelCaseWithExceptions("vec2d", twoDCaps))
+	c.Equal("Vec2D", xstrings.ToCamelCaseWithExceptions("vec_2d", twoDCaps))
+
+	// Words are matched literally, not as regular expressions
+	dotCaps := xstrings.MustNewAllCaps("i.o")
+	c.Equal("IxoThing", xstrings.ToCamelCaseWithExceptions("ixo_thing", dotCaps))
+	c.Equal("I.OThing", xstrings.ToCamelCaseWithExceptions("i.o_thing", dotCaps))
+	_, err := xstrings.NewAllCaps("c++")
+	c.NoError(err)
+
+	// Empty words, or no words at all, are ignored
+	c.NotPanics(func() { c.Equal("Foo", xstrings.ToCamelCaseWithExceptions("foo", xstrings.MustNewAllCaps())) })
+	c.NotPanics(func() {
+		c.Equal("IDFoo", xstrings.ToCamelCaseWithExceptions("id_foo", xstrings.MustNewAllCaps("url", "", "id")))
+	})
 }
 
 func TestToSnakeCase(t *testing.T) {
@@ -57,6 +81,10 @@ func TestToSnakeCase(t *testing.T) {
 	c.Equal("snake_case", xstrings.ToSnakeCase("snake_case"))
 
 	c.Equal("camel_case", xstrings.ToSnakeCase("CamelCase"))
+
+	// No underscore is added where a separator already precedes the capital
+	c.Equal("snake_case", xstrings.ToSnakeCase("Snake_Case"))
+	c.Equal("hello world", xstrings.ToSnakeCase("Hello World"))
 }
 
 func TestFirstToUpper(t *testing.T) {

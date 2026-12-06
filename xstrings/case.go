@@ -68,16 +68,23 @@ type AllCaps struct {
 	regex *regexp.Regexp
 }
 
-// NewAllCaps creates an AllCaps from words that should be all uppercase when part of a camel-cased string.
+// NewAllCaps creates an AllCaps from words that should be all uppercase when part of a camel-cased string. Empty words
+// are ignored.
 func NewAllCaps(in ...string) (*AllCaps, error) {
 	var buffer strings.Builder
 	for _, str := range in {
+		if str == "" {
+			continue
+		}
 		if buffer.Len() > 0 {
 			buffer.WriteByte('|')
 		}
-		buffer.WriteString(FirstToUpper(strings.ToLower(str)))
+		buffer.WriteString(regexp.QuoteMeta(FirstToUpper(strings.ToLower(str))))
 	}
-	r, err := regexp.Compile(fmt.Sprintf("(%s)(?:$|[A-Z])", buffer.String()))
+	if buffer.Len() == 0 {
+		return &AllCaps{}, nil
+	}
+	r, err := regexp.Compile(fmt.Sprintf(`(%s)(?:$|\p{Lu})`, buffer.String()))
 	if err != nil {
 		return nil, errs.Wrap(err)
 	}
@@ -108,25 +115,36 @@ func ToCamelCase(in string) string {
 	return string(out)
 }
 
-// ToCamelCaseWithExceptions converts a string to CamelCase, forcing the words in exceptions to all caps.
+// ToCamelCaseWithExceptions converts a string to CamelCase, forcing the words in exceptions to all caps. A new word
+// begins after an underscore or at a capital letter.
 func ToCamelCaseWithExceptions(in string, exceptions *AllCaps) string {
-	out := ToCamelCase(in)
-	pos := 0
-	runes := []rune(out)
-	rr := RuneReader{}
-	for {
-		rr.Src = runes[pos:]
-		rr.Pos = 0
-		matches := exceptions.regex.FindReaderIndex(&rr)
-		if len(matches) == 0 {
-			break
-		}
-		for i := matches[0] + 1; i < matches[1]; i++ {
-			runes[pos+i] = unicode.ToUpper(runes[pos+i])
-		}
-		pos += matches[0] + 1
+	if exceptions.regex == nil {
+		return ToCamelCase(in)
 	}
-	return string(runes)
+	var buffer strings.Builder
+	rr := RuneReader{}
+	for segment := range strings.SplitSeq(in, "_") {
+		runes := []rune(FirstToUpper(segment))
+		pos := 0
+		for {
+			rr.Src = runes[pos:]
+			rr.Pos = 0
+			matches := exceptions.regex.FindReaderIndex(&rr)
+			if len(matches) == 0 {
+				break
+			}
+			start := pos + matches[0]
+			// Reject matches that begin mid-word
+			if start == 0 || unicode.IsUpper(runes[start]) {
+				for i := start + 1; i < pos+matches[1]; i++ {
+					runes[i] = unicode.ToUpper(runes[i])
+				}
+			}
+			pos = start + 1
+		}
+		buffer.WriteString(string(runes))
+	}
+	return buffer.String()
 }
 
 // ToSnakeCase converts a string to snake_case.
@@ -134,7 +152,8 @@ func ToSnakeCase(in string) string {
 	runes := []rune(in)
 	out := make([]rune, 0, 1+len(runes))
 	for i := range runes {
-		if i > 0 && unicode.IsUpper(runes[i]) && ((i+1 < len(runes) && unicode.IsLower(runes[i+1])) || unicode.IsLower(runes[i-1])) {
+		if i > 0 && unicode.IsUpper(runes[i]) && unicode.In(runes[i-1], unicode.L, unicode.M, unicode.N) &&
+			((i+1 < len(runes) && unicode.IsLower(runes[i+1])) || unicode.IsLower(runes[i-1])) {
 			out = append(out, '_')
 		}
 		out = append(out, unicode.ToLower(runes[i]))
