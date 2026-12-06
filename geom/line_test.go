@@ -173,6 +173,20 @@ func TestLineBoundsAtLargeCoordinates(t *testing.T) {
 	small := geom.NewLine(geom.NewPoint(1, 2), geom.NewPoint(3, 2))
 	bounds = small.Bounds()
 	c.True(bounds.Y < 2 && bounds.Bottom() > 2, "%v", bounds)
+
+	// An edge the padding takes past the float32 range is held at -MaxFloat32. It used to reach -Inf, which left the
+	// opposite edge NaN, so that the bounds met nothing, not even themselves.
+	across := geom.NewLine(geom.NewPoint(-math.MaxFloat32, 0), geom.NewPoint(0, 0))
+	bounds = across.Bounds()
+	c.Equal(float32(-math.MaxFloat32), bounds.X)
+	c.True(bounds.Right() > 0, "%v", bounds)
+	c.True(bounds.Intersects(bounds), "%v", bounds)
+
+	down := geom.NewLine(geom.NewPoint(0, -math.MaxFloat32), geom.NewPoint(0, 0))
+	bounds = down.Bounds()
+	c.Equal(float32(-math.MaxFloat32), bounds.Y)
+	c.True(bounds.Bottom() > 0, "%v", bounds)
+	c.True(bounds.Intersects(bounds), "%v", bounds)
 }
 
 func TestPointSegmentDistance(t *testing.T) {

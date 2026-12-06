@@ -64,14 +64,24 @@ const lineBoundsEpsilonRatio = 1e-6
 
 // Bounds returns the bounding rectangle of this Line, expanded on each side to compensate for floating-point
 // imprecision. The expansion is LineBoundsEpsilon or lineBoundsEpsilonRatio times the largest coordinate magnitude,
-// whichever is greater, so that it survives float32 rounding at every scale.
+// whichever is greater, so that it survives float32 rounding at every scale. An edge the expansion would take below
+// -MaxFloat32 is held there instead, since at -Inf it would leave the opposite edge NaN.
 func (l Line) Bounds() Rect {
 	minX := min(l.Start.X, l.End.X)
 	minY := min(l.Start.Y, l.End.Y)
 	maxX := max(l.Start.X, l.End.X)
 	maxY := max(l.Start.Y, l.End.Y)
 	eps := max(LineBoundsEpsilon, max(-minX, maxX, -minY, maxY)*lineBoundsEpsilonRatio)
-	return NewRect(minX-eps, minY-eps, maxX-minX+eps*2, maxY-minY+eps*2)
+	r := NewRect(minX-eps, minY-eps, maxX-minX+eps*2, maxY-minY+eps*2)
+	if r.X < -math.MaxFloat32 {
+		r.X = -math.MaxFloat32
+		r.Width = maxX + eps - r.X
+	}
+	if r.Y < -math.MaxFloat32 {
+		r.Y = -math.MaxFloat32
+		r.Height = maxY + eps - r.Y
+	}
+	return r
 }
 
 // LineIntersection determines the intersection of two lines, if any. A return of no points indicates no intersection.

@@ -11,6 +11,7 @@ package visibility
 
 import (
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/richardwilkes/toolbox/v2/check"
@@ -35,7 +36,8 @@ func TestLessThanSortsMissedLinesLast(t *testing.T) {
 		alsoMissed: geom.NewLine(geom.NewPoint(5, -3), geom.NewPoint(15, -3)), // Parallel to the ray
 	}
 
-	h := newLineHeap(lines, position, New(geom.NewRect(0, 0, 100, 100), nil).epsilon)
+	v := New(geom.NewRect(0, 0, 100, 100), nil)
+	h := newLineHeap(lines, position, v.epsilon, v.angleEps)
 
 	c.True(h.lessThan(near, far, destination))
 	c.False(h.lessThan(far, near, destination))
@@ -60,7 +62,8 @@ func TestLessThanIsStrictWeakOrderingAtEpsilonScale(t *testing.T) {
 	// pairwise epsilon-equality gate, which admitted genuine cycles (a < b < c < a) that every insertion order turned
 	// into a heap whose front was beaten by another element. The bucketed comparison has to be asymmetric and
 	// transitive, with transitive equivalence, for every pair and triple.
-	eps := pointEpsilon(100, 100)
+	v := New(geom.NewRect(0, 0, 100, 100), nil)
+	eps := v.epsilon
 	viewPt := geom.NewPoint(0, 0)
 	destination := geom.NewPoint(120, 0)
 	rng := rand.New(rand.NewPCG(5150, 1967)) //nolint:gosec // Yes, it is ok to use a weak prng here
@@ -73,7 +76,7 @@ func TestLessThanIsStrictWeakOrderingAtEpsilonScale(t *testing.T) {
 			geom.NewPoint(x+(rng.Float32()-0.5)*4*eps, 5),
 		)
 	}
-	h := newLineHeap(lines, viewPt, eps)
+	h := newLineHeap(lines, viewPt, eps, v.angleEps)
 	less := func(a, b int) bool { return h.lessThan(a, b, destination) }
 	for a := range lines {
 		for b := range lines {
@@ -151,9 +154,70 @@ func TestIntersectLinesRejectsNearlyParallel(t *testing.T) {
 	c.Equal(geom.NewPoint(5, 0), pt)
 }
 
+func TestSegmentIntersectionMatchesLineIntersection(t *testing.T) {
+	c := check.New(t)
+
+	// Collinear segments whose coordinates differ in magnitude by far more than a factor of 2^29, so that the float64
+	// differences of their coordinates are inexact.
+	for _, tc := range []struct {
+		name string
+		a, b geom.Line
+	}{
+		// Plain float64 cross products no longer cancel, which reported this overlap as no intersection at all.
+		{
+			"diagonal overlap at widely differing magnitudes",
+			geom.NewLine(geom.NewPoint(0.0007933704, 0.0023801113), geom.NewPoint(6.2913126e+08, 1.8873938e+09)),
+			geom.NewLine(geom.NewPoint(0.0007483233, 0.0022449698), geom.NewPoint(1.5376128e+08, 4.6128384e+08)),
+		},
+		// Interpolating the overlap ends along the first segment moved an end off the input point bounding it.
+		{
+			"diagonal overlap ends are input points",
+			geom.NewLine(geom.NewPoint(5.634875e+08, 1.6904625e+09), geom.NewPoint(0.0008845276, 0.0026535827)),
+			geom.NewLine(geom.NewPoint(0.0010061474, 0.003018442), geom.NewPoint(8.718559e+08, 2.6155676e+09)),
+		},
+		// Interpolation also collapsed an overlap far shorter than the first segment to a single point outside it.
+		{
+			"diagonal overlap far shorter than the first segment",
+			geom.NewLine(geom.NewPoint(0x1p30, 3*0x1p30), geom.NewPoint(0x1p-10, 3*0x1p-10)),
+			geom.NewLine(geom.NewPoint(0x1p-10+0x1p-30, 3*(0x1p-10+0x1p-30)),
+				geom.NewPoint(0x1p-10+0x1p-29, 3*(0x1p-10+0x1p-29))),
+		},
+	} {
+		pts, count := segmentIntersection(tc.a.Start, tc.a.End, tc.b.Start, tc.b.End)
+		c.Equal(geom.LineIntersection(tc.a.Start, tc.a.End, tc.b.Start, tc.b.End), pts[:count], tc.name)
+	}
+}
+
+func TestTangledFindsCheckedPiecesCrossingOrOverlappingOthers(t *testing.T) {
+	c := check.New(t)
+
+	// Checked pieces spread over a grid, each meeting an unchecked piece only at its end.
+	lines := make([]geom.Line, 0, 32)
+	checked := make([]bool, 0, 32)
+	for i := range 4 {
+		for j := range 4 {
+			x, y := float32(i*10), float32(j*10)
+			lines = append(lines, geom.NewLine(geom.NewPoint(x, y), geom.NewPoint(x+5, y)),
+				geom.NewLine(geom.NewPoint(x+5, y), geom.NewPoint(x+5, y+5)))
+			checked = append(checked, true, false)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		other geom.Line
+		want  bool
+	}{
+		{"piece a checked piece ends on", geom.NewLine(geom.NewPoint(34, 31), geom.NewPoint(36, 29)), false},
+		{"piece crossing a checked piece", geom.NewLine(geom.NewPoint(13, 9), geom.NewPoint(13, 11)), true},
+		{"piece overlapping a checked piece", geom.NewLine(geom.NewPoint(23, 20), geom.NewPoint(25, 20)), true},
+	} {
+		c.Equal(tc.want, tangled(append(slices.Clone(lines), tc.other), append(slices.Clone(checked), false)), tc.name)
+	}
+}
+
 // checkLineHeapInvariants drives a heap over the given lines through a random insert/remove sequence, verifying the
 // structural invariants after every operation.
-func checkLineHeapInvariants(t *testing.T, lines []geom.Line, epsilon float32) {
+func checkLineHeapInvariants(t *testing.T, lines []geom.Line, epsilon, angleEps float32) {
 	t.Helper()
 	c := check.New(t)
 	rng := rand.New(rand.NewPCG(1, 1967)) //nolint:gosec // Yes, it is ok to use a weak prng here
@@ -162,7 +226,7 @@ func checkLineHeapInvariants(t *testing.T, lines []geom.Line, epsilon float32) {
 	// against. The sweep varies the destination per operation, so it only ever relies on the ordering being correct
 	// for the destination in hand.
 	destination := geom.NewPoint(120, 63)
-	h := newLineHeap(lines, viewPt, epsilon)
+	h := newLineHeap(lines, viewPt, epsilon, angleEps)
 	present := make(map[int]bool, len(lines))
 	for range 4000 {
 		lineIndex := rng.IntN(len(lines))
@@ -191,14 +255,15 @@ func checkLineHeapInvariants(t *testing.T, lines []geom.Line, epsilon float32) {
 }
 
 func TestLineHeapMaintainsInvariants(t *testing.T) {
-	eps := pointEpsilon(100, 100)
+	v := New(geom.NewRect(0, 0, 100, 100), nil)
+	eps := v.epsilon
 	rng := rand.New(rand.NewPCG(1, 1967)) //nolint:gosec // Yes, it is ok to use a weak prng here
 	spread := make([]geom.Line, 24)
 	for i := range spread {
 		spread[i] = geom.NewLine(geom.NewPoint(rng.Float32()*100, rng.Float32()*100),
 			geom.NewPoint(rng.Float32()*100, rng.Float32()*100))
 	}
-	checkLineHeapInvariants(t, spread, eps)
+	checkLineHeapInvariants(t, spread, eps, v.angleEps)
 
 	// Lines whose ray crossings cluster within a few tolerances of each other exercise the tie-handling paths of the
 	// ordering, which lines spread far apart relative to the tolerance never reach.
@@ -211,5 +276,5 @@ func TestLineHeapMaintainsInvariants(t *testing.T) {
 			geom.NewPoint(x+(rng.Float32()-0.5)*4*eps, 55+rng.Float32()*10),
 		)
 	}
-	checkLineHeapInvariants(t, clustered, eps)
+	checkLineHeapInvariants(t, clustered, eps, v.angleEps)
 }
