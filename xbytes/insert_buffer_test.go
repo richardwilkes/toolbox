@@ -46,6 +46,14 @@ func TestInsertBuffer_Insert(t *testing.T) {
 	c.HasError(err)
 	err = b.Insert(100, []byte("x"))
 	c.HasError(err)
+
+	// Inserting a slice of the buffer's own bytes, with enough spare capacity that the backing array is reused.
+	var b2 xbytes.InsertBuffer
+	_, err = b2.WriteString("abcdefghijklmnop")
+	c.NoError(err)
+	b2.Truncate(6)
+	c.NoError(b2.Insert(0, b2.Bytes()[2:5]))
+	c.Equal("cdeabcdef", b2.String())
 }
 
 func TestInsertBuffer_InsertByte(t *testing.T) {
@@ -112,6 +120,8 @@ func TestInsertBuffer_Truncate(t *testing.T) {
 	c.NoError(err)
 	b.Truncate(3)
 	c.Equal("abc", string(b.Bytes()))
+	c.Panics(func() { b.Truncate(5) })
+	c.Equal("abc", b.String())
 }
 
 func TestInsertBuffer_WriteTo(t *testing.T) {

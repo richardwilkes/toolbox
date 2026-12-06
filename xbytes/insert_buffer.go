@@ -11,6 +11,7 @@ package xbytes
 
 import (
 	"io"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/richardwilkes/toolbox/v2/errs"
@@ -57,8 +58,12 @@ func (b *InsertBuffer) Available() int {
 	return cap(b.data) - len(b.data)
 }
 
-// Truncate discards all but the first n bytes from the buffer.
+// Truncate discards all but the first n bytes from the buffer. It panics if n is negative or greater than the length of
+// the buffer.
 func (b *InsertBuffer) Truncate(n int) {
+	if n < 0 || n > len(b.data) {
+		panic("xbytes.InsertBuffer: truncation out of range")
+	}
 	b.data = b.data[:n]
 }
 
@@ -72,11 +77,7 @@ func (b *InsertBuffer) Insert(index int, data []byte) error {
 	if index < 0 || index > len(b.data) {
 		return errs.New("invalid index")
 	}
-	if len(data) != 0 {
-		b.data = append(b.data, data...)
-		copy(b.data[index+len(data):], b.data[index:])
-		copy(b.data[index:], data)
-	}
+	b.data = slices.Insert(b.data, index, data...)
 	return nil
 }
 
