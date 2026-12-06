@@ -87,6 +87,8 @@ func TestCommaFloat(t *testing.T) {
 	c.Equal("-12,345.678", xstrings.CommaFloat(-12345.678))
 
 	c.Equal("42.5", xstrings.CommaFloat(float32(42.5)))
+	c.Equal("0.1", xstrings.CommaFloat(float32(0.1)))
+	c.Equal("1,234.56", xstrings.CommaFloat(float32(1234.56)))
 }
 
 func TestCommaFromStringNum(t *testing.T) {

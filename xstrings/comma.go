@@ -11,6 +11,7 @@ package xstrings
 
 import (
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -24,7 +25,7 @@ func CommaInt[T xmath.Integer](value T) string {
 
 // CommaFloat formats the value with a comma inserted every three digits of the integer part.
 func CommaFloat[T xmath.Float](value T) string {
-	return CommaFromStringNum(strconv.FormatFloat(float64(value), 'f', -1, 64))
+	return CommaFromStringNum(strconv.FormatFloat(float64(value), 'f', -1, reflect.TypeFor[T]().Bits()))
 }
 
 // CommaFromStringNum inserts a comma every three digits into the integer part of a numeric string. The input must
