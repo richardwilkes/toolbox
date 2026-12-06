@@ -54,20 +54,14 @@ func TestSoftRef(t *testing.T) {
 	sr4b, existed := p.NewSoftRef(r4)
 	c.True(existed)
 	lookFor(c, "2", ch)
-	get, existed := sr3.Resource.(*res)
-	c.True(existed)
-	lookFor(c, get.key, ch)
-	get, existed = sr1.Resource.(*res)
-	c.True(existed)
-	lookFor(c, get.key, ch)
-	get, existed = sr4a.Resource.(*res)
-	c.True(existed)
-	get2, existed2 := sr4b.Resource.(*res)
-	c.True(existed2)
-	c.Equal(get.key, get2.key)
+	runtime.KeepAlive(sr3)
+	lookFor(c, "3", ch)
+	runtime.KeepAlive(sr1)
+	lookFor(c, "1", ch)
+	runtime.KeepAlive(sr4a)
 	lookForExpectingTimeout(c, ch)
-	c.Equal("4", sr4b.Key) // Keeps refs to r4 alive for the above call
-	lookFor(c, get.key, ch)
+	runtime.KeepAlive(sr4b) // Keeps a ref to r4 alive for the above call
+	lookFor(c, "4", ch)
 }
 
 type inertRes struct {
@@ -118,6 +112,109 @@ func TestSoftRefReleaseReentrantNoDeadlock(t *testing.T) {
 			// The finalizer may not have run yet; loop and GC again.
 		}
 	}
+}
+
+// blockingRes signals when its Release starts, then blocks until unblock is closed, then signals that it returned.
+type blockingRes struct {
+	started  chan struct{}
+	unblock  chan struct{}
+	returned chan struct{}
+	key      string
+}
+
+func newBlockingRes(key string) *blockingRes {
+	return &blockingRes{
+		started:  make(chan struct{}),
+		unblock:  make(chan struct{}),
+		returned: make(chan struct{}),
+		key:      key,
+	}
+}
+
+func (r *blockingRes) Key() string { return r.key }
+
+func (r *blockingRes) Release() {
+	close(r.started)
+	<-r.unblock
+	close(r.returned)
+}
+
+// releaseUnreferenced drops the only SoftRef to r in p, then waits for r's Release to start.
+func releaseUnreferenced(c check.Checker, p *softref.Pool, r *blockingRes) {
+	c.Helper()
+	func() {
+		sr, _ := p.NewSoftRef(r)
+		runtime.KeepAlive(sr)
+	}()
+	deadline := time.After(5 * time.Second)
+	for {
+		runtime.GC()
+		select {
+		case <-r.started:
+			return
+		case <-deadline:
+			c.Errorf("timed out waiting for the Release of %s to start", r.key)
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+func TestSoftRefSlowReleaseDoesNotDelayOtherPools(t *testing.T) {
+	c := check.New(t)
+	slow := newBlockingRes("slow")
+	defer close(slow.unblock)
+	releaseUnreferenced(c, softref.NewPool(), slow)
+
+	ch := make(chan string, 1)
+	func() {
+		sr, _ := softref.NewPool().NewSoftRef(newRes("other", ch))
+		runtime.KeepAlive(sr)
+	}()
+	lookFor(c, "other", ch)
+}
+
+func TestSoftRefNewSoftRefWaitsForRunningRelease(t *testing.T) {
+	c := check.New(t)
+	p := softref.NewPool()
+	r := newBlockingRes("r")
+	releaseUnreferenced(c, p, r)
+	time.AfterFunc(100*time.Millisecond, func() { close(r.unblock) })
+	ch := make(chan string, 1)
+	_, existed := p.NewSoftRef(newRes(r.key, ch))
+	select {
+	case <-r.returned:
+	default:
+		c.Errorf("NewSoftRef returned before the running Release for its key did")
+	}
+	c.False(existed)
+	lookFor(c, r.key, ch) // Only the new resource sends on ch, so its release shows it is the one now tracked
+}
+
+func TestSoftRefNewSoftRefKeepsResourceAwaitingRelease(t *testing.T) {
+	c := check.New(t)
+	p := softref.NewPool()
+	blocker := newBlockingRes("blocker")
+	releaseUnreferenced(c, p, blocker)
+
+	// Drop the only SoftRef to r while blocker's Release runs, so r's Release is queued behind it.
+	ch := make(chan string, 1)
+	r := newRes("r", ch)
+	func() {
+		sr, _ := p.NewSoftRef(r)
+		runtime.KeepAlive(sr)
+	}()
+	for range 5 {
+		runtime.GC()
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	time.AfterFunc(100*time.Millisecond, func() { close(blocker.unblock) })
+	sr, existed := p.NewSoftRef(&inertRes{key: r.key})
+	c.True(existed)
+	lookForExpectingTimeout(c, ch)
+	runtime.KeepAlive(sr)
+	lookFor(c, r.key, ch) // Only r sends on ch, so its release shows the SoftRef kept r rather than the new resource
 }
 
 func lookFor(c check.Checker, key string, ch <-chan string) {
