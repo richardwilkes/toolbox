@@ -107,10 +107,12 @@ func TestWrap(t *testing.T) {
 
 	c.Equal("short text here", xstrings.Wrap("", "short text here", 1000))
 
-	// Width is measured in runes, not bytes: "абвг абвг" is 9 runes but 17 bytes, and "→ " is 2 runes but 4 bytes.
+	// Width is measured in columns, not bytes: "абвг абвг" is 9 columns but 17 bytes, and "→ " is 2 columns but 4
+	// bytes. Wide runes take two columns: "日本 中文 한국" is 14 columns, and the "🔸 " prefix is 3.
 	c.Equal("абвг абвг", xstrings.Wrap("", "абвг абвг", 9))
 	c.Equal("абвг\nабвг", xstrings.Wrap("", "абвг абвг", 8))
-	c.Equal("日本 中文 한국", xstrings.Wrap("", "日本 中文 한국", 8))
+	c.Equal("日本\n中文\n한국", xstrings.Wrap("", "日本 中文 한국", 8))
+	c.Equal("🔸 hello\n🔸 world", xstrings.Wrap("🔸 ", "hello world", 13))
 	c.Equal("→ hello\n→ world", xstrings.Wrap("→ ", "hello world", 8))
 	c.Equal("→ hello world", xstrings.Wrap("→ ", "hello world", 13))
 }

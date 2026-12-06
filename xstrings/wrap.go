@@ -11,15 +11,16 @@ package xstrings
 
 import (
 	"strings"
-	"unicode/utf8"
+
+	"github.com/richardwilkes/toolbox/v2/xunicode"
 )
 
 // Wrap text to maxColumns, prefixing each line with prefix. Words are never broken, so a word longer than the
-// available width extends past maxColumns. Columns are counted in runes, not bytes, so multibyte text wraps at its
-// visible width.
+// available width extends past maxColumns. Columns are measured with xunicode.RuneWidth, so CJK ideographs and most
+// emoji take two columns and nonspacing marks take none.
 func Wrap(prefix, text string, maxColumns int) string {
 	var buffer strings.Builder
-	prefixLen := utf8.RuneCountInString(prefix)
+	prefixLen := columns(prefix)
 	for i, line := range strings.Split(text, "\n") {
 		if i != 0 {
 			buffer.WriteByte('\n')
@@ -27,7 +28,7 @@ func Wrap(prefix, text string, maxColumns int) string {
 		buffer.WriteString(prefix)
 		avail := maxColumns - prefixLen
 		for j, token := range strings.Fields(line) {
-			tokenLen := utf8.RuneCountInString(token)
+			tokenLen := columns(token)
 			if j != 0 {
 				if 1+tokenLen > avail {
 					buffer.WriteByte('\n')
@@ -43,4 +44,12 @@ func Wrap(prefix, text string, maxColumns int) string {
 		}
 	}
 	return buffer.String()
+}
+
+func columns(s string) int {
+	var n int
+	for _, r := range s {
+		n += xunicode.RuneWidth(r)
+	}
+	return n
 }
