@@ -10,6 +10,7 @@
 package xstrings_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/richardwilkes/toolbox/v2/check"
@@ -56,4 +57,18 @@ func TestToRoman(t *testing.T) {
 
 	c.Equal("MCMLXVII", xstrings.RomanNumerals(1967))
 	c.Equal("MMXXI", xstrings.RomanNumerals(2021))
+
+	// overline puts U+0305 COMBINING OVERLINE after each letter of s, multiplying its value by 1,000.
+	overline := func(s string) string {
+		var buffer strings.Builder
+		for _, r := range s {
+			buffer.WriteRune(r)
+			buffer.WriteRune('\u0305')
+		}
+		return buffer.String()
+	}
+	c.Equal(overline("MMMCMXC")+"M"+overline("X")+"CMXCIX", xstrings.RomanNumerals(3_999_999))
+	c.Equal(overline("CDXL")+"M"+overline("V")+"CDXLIV", xstrings.RomanNumerals(444_444))
+	c.Equal(overline("DCCCLXXXV")+"MMMDCCCLXXXVIII", xstrings.RomanNumerals(888_888))
+	c.Equal("", xstrings.RomanNumerals(4_000_000))
 }
