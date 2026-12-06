@@ -179,6 +179,39 @@ func TestUnregister(t *testing.T) {
 	c.NotPanics(func() { n.Unregister(target) })
 }
 
+func TestNonComparableTarget(t *testing.T) {
+	for _, tc := range []struct {
+		call func(n *notifier.Notifier, target notifier.Target)
+		name string
+	}{
+		{
+			name: "Register",
+			call: func(n *notifier.Notifier, target notifier.Target) { n.Register(target, 0, "test") },
+		},
+		{
+			name: "Unregister",
+			call: func(n *notifier.Notifier, target notifier.Target) { n.Unregister(target) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := notifier.New(testRecoveryHandler)
+			check.New(t).Panics(func() { tc.call(n, funcTarget(nil)) })
+
+			// The panic must not leave the notifier locked.
+			done := make(chan struct{})
+			go func() {
+				n.SetEnabled(false)
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("notifier is still locked after the panic")
+			}
+		})
+	}
+}
+
 func TestBatchTarget(t *testing.T) {
 	c := check.New(t)
 
@@ -412,11 +445,23 @@ func TestReset(t *testing.T) {
 
 	n.Reset()
 
-	c.Equal(0, n.BatchLevel())
-
 	n.Notify("test", "producer")
 	c.Equal(0, len(target.getNotifications()))
 	c.Equal(0, len(batchTarget.getNotifications()))
+
+	// The open batch survives Reset: a batch started afterward nests within it, and the original targets leave batch
+	// mode once every StartBatch is matched.
+	c.Equal(1, n.BatchLevel())
+	laterTarget := &mockBatchTarget{}
+	n.Register(laterTarget, 0, "test")
+	n.StartBatch()
+	n.EndBatch()
+	c.Equal(1, n.BatchLevel())
+	c.Equal([]bool{true}, batchTarget.getBatchStarts())
+	n.EndBatch()
+	c.Equal(0, n.BatchLevel())
+	c.Equal([]bool{true, false}, batchTarget.getBatchStarts())
+	c.Equal([]bool{}, laterTarget.getBatchStarts())
 }
 
 func TestConcurrentAccess(t *testing.T) {
@@ -543,6 +588,10 @@ type panicBatchTarget struct {
 func (pbt *panicBatchTarget) BatchMode(_ bool) {
 	panic("batch panic")
 }
+
+type funcTarget func()
+
+func (ft funcTarget) HandleNotification(_ string, _, _ any) {}
 
 type orderTarget struct {
 	onNotify func()

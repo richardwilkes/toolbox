@@ -18,7 +18,8 @@ import (
 	"github.com/richardwilkes/toolbox/v2/xos"
 )
 
-// Target defines the method a target of notifications must implement.
+// Target defines the method a target of notifications must implement. Targets are identified with ==, so the dynamic
+// type of a Target must be comparable, such as a pointer; Register and Unregister panic otherwise.
 type Target interface {
 	// HandleNotification is called to deliver a notification.
 	HandleNotification(name string, data, producer any)
@@ -63,7 +64,8 @@ func New(recoveryHandler func(error)) *Notifier {
 
 // Register a target with this notifier. 'priority' is the relative notification priority; higher values are delivered
 // first. 'names' are the names the target wishes to consume. Names are hierarchical (separated by '.'), so "foo.bar"
-// consumes not only "foo.bar" but also all sub-names such as "foo.bar.a", though not "foo.barn" or "foo.barn.a".
+// consumes not only "foo.bar" but also all sub-names such as "foo.bar.a", though not "foo.barn" or "foo.barn.a". The
+// target's dynamic type must be comparable; see Target.
 func (n *Notifier) Register(target Target, priority int, names ...string) {
 	var normalizedNames []string
 	for _, name := range names {
@@ -73,6 +75,7 @@ func (n *Notifier) Register(target Target, priority int, names ...string) {
 	}
 	if len(normalizedNames) > 0 {
 		n.lock.Lock()
+		defer n.lock.Unlock()
 		targetNames, ok := n.nameMap[target]
 		if !ok {
 			targetNames = make(map[string]bool, len(normalizedNames))
@@ -90,7 +93,6 @@ func (n *Notifier) Register(target Target, priority int, names ...string) {
 			set[target] = priority
 			targetNames[name] = true
 		}
-		n.lock.Unlock()
 	}
 }
 
@@ -152,6 +154,7 @@ func (n *Notifier) RegisterFromNotifier(other *Notifier) {
 // Unregister a target.
 func (n *Notifier) Unregister(target Target) {
 	n.lock.Lock()
+	defer n.lock.Unlock()
 	if nameMap, exists := n.nameMap[target]; exists {
 		if batchTarget, ok := target.(BatchTarget); ok {
 			delete(n.batchTargets, batchTarget)
@@ -166,7 +169,6 @@ func (n *Notifier) Unregister(target Target) {
 		}
 		delete(n.nameMap, target)
 	}
-	n.lock.Unlock()
 }
 
 // Enabled returns true if this notifier is currently enabled.
@@ -284,13 +286,12 @@ func (n *Notifier) EndBatch() {
 	}
 }
 
-// Reset removes all targets and resets the batch level to zero.
+// Reset removes all targets. An open batch is unaffected: its level is kept and, as with Unregister, the BatchTargets
+// present when it started are still informed when it ends.
 func (n *Notifier) Reset() {
 	n.lock.Lock()
 	n.batchTargets = make(map[BatchTarget]bool)
 	n.productionMap = make(map[string]map[Target]int)
 	n.nameMap = make(map[Target]map[string]bool)
-	n.currentBatch = nil
-	n.batchLevel = 0
 	n.lock.Unlock()
 }
