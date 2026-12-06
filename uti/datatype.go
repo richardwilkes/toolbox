@@ -167,21 +167,27 @@ func Register(dataType *DataType) *DataType {
 	byUTI[uti] = dataType
 	for _, mimeType := range dataType.MimeTypes {
 		mimeType = strings.ToLower(mimeType)
-		byMimeType[mimeType] = append(byMimeType[mimeType], dataType)
+		if !slices.Contains(byMimeType[mimeType], dataType) {
+			byMimeType[mimeType] = append(byMimeType[mimeType], dataType)
+		}
 	}
 	for _, extension := range dataType.Extensions {
 		extension = strings.ToLower(extension)
-		byExtension[extension] = append(byExtension[extension], dataType)
+		if !slices.Contains(byExtension[extension], dataType) {
+			byExtension[extension] = append(byExtension[extension], dataType)
+		}
 	}
 	return dataType
 }
 
-// Unregister the DataType.
+// Unregister the DataType. Does nothing if it is not the DataType currently registered under its UTI.
 func Unregister(dataType *DataType) {
 	uti := strings.ToLower(dataType.UTI)
 	lock.Lock()
 	defer lock.Unlock()
-	unregister(uti)
+	if byUTI[uti] == dataType {
+		unregister(uti)
+	}
 }
 
 func unregister(uti string) {
@@ -191,11 +197,19 @@ func unregister(uti string) {
 		}
 		for _, mimeType := range existing.MimeTypes {
 			mimeType = strings.ToLower(mimeType)
-			byMimeType[mimeType] = slices.DeleteFunc(byMimeType[mimeType], filter)
+			if remaining := slices.DeleteFunc(byMimeType[mimeType], filter); len(remaining) != 0 {
+				byMimeType[mimeType] = remaining
+			} else {
+				delete(byMimeType, mimeType)
+			}
 		}
 		for _, extension := range existing.Extensions {
 			extension = strings.ToLower(extension)
-			byExtension[extension] = slices.DeleteFunc(byExtension[extension], filter)
+			if remaining := slices.DeleteFunc(byExtension[extension], filter); len(remaining) != 0 {
+				byExtension[extension] = remaining
+			} else {
+				delete(byExtension, extension)
+			}
 		}
 		delete(byUTI, uti)
 	}
@@ -208,27 +222,35 @@ func ByUTI(uti string) *DataType {
 	return byUTI[strings.ToLower(uti)]
 }
 
-// ByMimeType looks up DataTypes that use the given MIME type.
+// ByMimeType looks up DataTypes that use the given MIME type. The returned slice is a copy the caller may modify.
 func ByMimeType(mimeType string) []*DataType {
 	lock.RLock()
 	defer lock.RUnlock()
-	return byMimeType[strings.ToLower(mimeType)]
+	return slices.Clone(byMimeType[strings.ToLower(mimeType)])
 }
 
-// ByExtension looks up DataTypes that use the given file extension.
+// ByExtension looks up DataTypes that use the given file extension. The returned slice is a copy the caller may modify.
 func ByExtension(extension string) []*DataType {
 	lock.RLock()
 	defer lock.RUnlock()
-	return byExtension[strings.ToLower(extension)]
+	return slices.Clone(byExtension[strings.ToLower(extension)])
 }
 
 // ConformsTo returns true if this DataType is the same as or a descendant of the target DataType.
 func (dt *DataType) ConformsTo(target *DataType) bool {
-	if dt.UTI == target.UTI {
+	return dt.conformsTo(target, make(map[*DataType]struct{}))
+}
+
+func (dt *DataType) conformsTo(target *DataType, visited map[*DataType]struct{}) bool {
+	if _, seen := visited[dt]; seen {
+		return false
+	}
+	visited[dt] = struct{}{}
+	if strings.EqualFold(dt.UTI, target.UTI) {
 		return true
 	}
 	for _, parent := range dt.Parents {
-		if parent.ConformsTo(target) {
+		if parent.conformsTo(target, visited) {
 			return true
 		}
 	}

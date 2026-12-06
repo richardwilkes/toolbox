@@ -24,6 +24,16 @@ func TestConformsTo(t *testing.T) {
 	c.True(uti.UTF8PlainText.ConformsTo(uti.Content))
 	c.True(uti.UTF8PlainText.ConformsTo(uti.PlainText))
 	c.False(uti.PlainText.ConformsTo(uti.UTF8PlainText))
+
+	// UTIs compare case-insensitively.
+	c.True(uti.PlainText.ConformsTo(&uti.DataType{UTI: "PUBLIC.TEXT"}))
+
+	// Cyclic parents terminate.
+	a := &uti.DataType{UTI: "test.uti.cycle-a"}
+	b := &uti.DataType{UTI: "test.uti.cycle-b", Parents: []*uti.DataType{a}}
+	a.Parents = []*uti.DataType{b}
+	c.False(a.ConformsTo(uti.Text))
+	c.True(a.ConformsTo(b))
 }
 
 func TestByExtension(t *testing.T) {
@@ -50,15 +60,44 @@ func TestRegisterUnregisterExtension(t *testing.T) {
 	dt := uti.Register(&uti.DataType{
 		UTI:        "test.uti.custom",
 		Parents:    []*uti.DataType{uti.Data},
-		MimeTypes:  []string{"application/x-uti-test"},
-		Extensions: []string{".uti-test-ext"},
+		MimeTypes:  []string{"application/x-uti-test", "Application/X-UTI-Test"},
+		Extensions: []string{".uti-test-ext", ".UTI-TEST-EXT"},
 	})
 	c.Equal([]*uti.DataType{dt}, uti.ByExtension(".uti-test-ext"))
 	c.Equal([]*uti.DataType{dt}, uti.ByMimeType("application/x-uti-test"))
 	c.Equal(dt, uti.ByUTI("test.uti.custom"))
 
+	other := uti.Register(&uti.DataType{
+		UTI:        "test.uti.other",
+		MimeTypes:  []string{"application/x-uti-test"},
+		Extensions: []string{".uti-test-ext"},
+	})
+	byExt := uti.ByExtension(".uti-test-ext")
+	byMime := uti.ByMimeType("application/x-uti-test")
+	c.Equal([]*uti.DataType{dt, other}, byExt)
+	c.Equal([]*uti.DataType{dt, other}, byMime)
+
+	// Slices returned by lookups are unaffected by later registry changes.
 	uti.Unregister(dt)
-	c.Equal(0, len(uti.ByExtension(".uti-test-ext")))
-	c.Equal(0, len(uti.ByMimeType("application/x-uti-test")))
+	c.Equal([]*uti.DataType{dt, other}, byExt)
+	c.Equal([]*uti.DataType{dt, other}, byMime)
+	c.Equal([]*uti.DataType{other}, uti.ByExtension(".uti-test-ext"))
+	c.Equal([]*uti.DataType{other}, uti.ByMimeType("application/x-uti-test"))
+
+	// Unregistering a replaced DataType leaves its replacement registered.
+	replacement := uti.Register(&uti.DataType{
+		UTI:        "test.uti.other",
+		MimeTypes:  []string{"application/x-uti-test"},
+		Extensions: []string{".uti-test-ext"},
+	})
+	uti.Unregister(other)
+	c.Equal(replacement, uti.ByUTI("test.uti.other"))
+	c.Equal([]*uti.DataType{replacement}, uti.ByExtension(".uti-test-ext"))
+	c.Equal([]*uti.DataType{replacement}, uti.ByMimeType("application/x-uti-test"))
+
+	uti.Unregister(replacement)
+	c.Nil(uti.ByExtension(".uti-test-ext"))
+	c.Nil(uti.ByMimeType("application/x-uti-test"))
 	c.Nil(uti.ByUTI("test.uti.custom"))
+	c.Nil(uti.ByUTI("test.uti.other"))
 }
