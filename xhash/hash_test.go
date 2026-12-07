@@ -11,7 +11,6 @@ package xhash_test
 
 import (
 	"crypto/sha256"
-	"hash/crc32"
 	"math"
 	"testing"
 
@@ -245,13 +244,12 @@ func TestNum16(t *testing.T) {
 	c.NotEqual(hash6, hash8)
 	c.NotEqual(hash7, hash8)
 
-	// Num16 writes [0x34, 0x12] (little-endian); this only checks that output is produced.
+	// Num16 writes little-endian.
 	h9 := sha256.New()
 	xhash.Num16(h9, uint16(0x1234))
-	h10 := crc32.NewIEEE()
-	_, _ = h10.Write([]byte{0x34, 0x12})
 	hash9 := h9.Sum(nil)
-	c.NotEqual(len(hash9), 0)
+	want := sha256.Sum256([]byte{0x34, 0x12})
+	c.Equal(want[:], hash9)
 
 	h11 := sha256.New()
 	h12 := sha256.New()
@@ -310,11 +308,12 @@ func TestNum32(t *testing.T) {
 	c.NotEqual(hash6, hash8)
 	c.NotEqual(hash7, hash8)
 
-	// Num32 writes [0x78, 0x56, 0x34, 0x12] (little-endian); this only checks that output is produced.
+	// Num32 writes little-endian.
 	h9 := sha256.New()
 	xhash.Num32(h9, uint32(0x12345678))
 	hash9 := h9.Sum(nil)
-	c.NotEqual(len(hash9), 0)
+	want := sha256.Sum256([]byte{0x78, 0x56, 0x34, 0x12})
+	c.Equal(want[:], hash9)
 
 	h10 := sha256.New()
 	h11 := sha256.New()
@@ -385,12 +384,12 @@ func TestNum64(t *testing.T) {
 	c.Equal(hash9, hash10)
 	c.Equal(hash9, hash11)
 
-	// Num64 writes [0xF0, 0xDE, 0xBC, 0x9A, 0x78, 0x56, 0x34, 0x12] (little-endian); this only checks that output is
-	// produced.
+	// Num64 writes little-endian.
 	h12 := sha256.New()
 	xhash.Num64(h12, uint64(0x123456789ABCDEF0))
 	hash12 := h12.Sum(nil)
-	c.NotEqual(len(hash12), 0)
+	want := sha256.Sum256([]byte{0xF0, 0xDE, 0xBC, 0x9A, 0x78, 0x56, 0x34, 0x12})
+	c.Equal(want[:], hash12)
 
 	h13 := sha256.New()
 	h14 := sha256.New()
