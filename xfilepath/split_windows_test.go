@@ -35,6 +35,29 @@ func TestWindowsSplit(t *testing.T) {
 			in:  `\\host\share`,
 			out: []string{`\\host\share\`},
 		},
+		{
+			// A drive-relative path keeps its volume name on the leading ".".
+			in:  `C:foo\bar`,
+			out: []string{`C:.`, "foo", "bar"},
+		},
+		{
+			in:  `C:`,
+			out: []string{`C:.`},
+		},
+		{
+			// What follows the volume name may itself look like a volume name.
+			in:  `C:D:foo\bar`,
+			out: []string{`C:.`, `D:foo`, "bar"},
+		},
+		{
+			in:  `C:\??\D:\x`,
+			out: []string{`C:\`, "??", `D:`, "x"},
+		},
+		{
+			// Leading separators that filepath.VolumeName reports as a volume name denote the root.
+			in:  `////foo`,
+			out: []string{`\`, "foo"},
+		},
 	}
 	c := check.New(t)
 	for i, one := range data {

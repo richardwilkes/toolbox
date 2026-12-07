@@ -15,36 +15,34 @@ import (
 )
 
 // Split a path into its component parts. In the case of a full path, the first element will be filepath.Separator,
-// possibly prefixed by a volume name. In the case of a relative path, the first element will be ".".
+// possibly prefixed by a volume name. In the case of a relative path, the first element will be ".", likewise possibly
+// prefixed by a volume name (e.g. "C:." for the drive-relative path `C:foo`).
 func Split(path string) []string {
-	var parts []string
 	path = filepath.Clean(path)
-	parts = append(parts, filepath.Base(path))
 	sep := string(filepath.Separator)
 	volName := filepath.VolumeName(path)
 	if volName != "" && strings.Trim(volName, sep) == "" {
-		// On Windows, filepath.Clean reduces a path of nothing but separators (e.g. "//") to `\\`, which
-		// filepath.VolumeName reports as a volume name even though it names neither a host nor a share. Discard it and
-		// treat what remains as a plain root.
+		// On Windows, filepath.VolumeName reports the leading separators of a path such as "//" or "////foo" as a
+		// volume name even though they name neither a host nor a share. Discard it, leaving a rooted path.
 		volName = ""
-		path = sep
-	} else {
-		path = path[len(volName):]
-		if path == "" {
-			// The path was nothing but a volume name (e.g. `\\host\share`), which denotes that volume's root.
-			path = sep
+	}
+	path = path[len(volName):]
+	// Split at the separators rather than with filepath.Dir, which would take a drive specifier or device prefix that
+	// what follows the volume name starts with (e.g. `D:` in `C:D:foo`) as another volume name and never reduce it.
+	isSep := func(r rune) bool { return r == '/' || r == filepath.Separator }
+	result := []string{"."}
+	if path == "" || isSep(rune(path[0])) {
+		// A path that was nothing but a volume name (e.g. `\\host\share`) denotes that volume's root.
+		result[0] = sep
+	}
+	for _, part := range strings.FieldsFunc(path, isSep) {
+		// filepath.Clean leaves "." only as the whole path or as a prefix that keeps the rest from reading as a volume.
+		if part != "." {
+			result = append(result, part)
 		}
 	}
-	for path != "." && path != sep {
-		path = filepath.Dir(path)
-		parts = append(parts, filepath.Base(path))
-	}
-	result := make([]string, len(parts))
-	for i := range parts {
-		result[len(parts)-(i+1)] = parts[i]
-	}
-	if volName != "" && result[0] == sep {
-		result[0] = volName + sep
+	if volName != "" {
+		result[0] = volName + result[0]
 	}
 	return result
 }

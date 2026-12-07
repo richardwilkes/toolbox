@@ -10,16 +10,22 @@
 package xfilepath
 
 import (
+	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 
 	"github.com/richardwilkes/toolbox/v2/errs"
 )
 
 // UniquePaths returns the given paths made absolute with symlinks resolved, omitting duplicates and any path that lies
-// within another. The order of the result is unspecified.
+// within another. Paths are compared by the files they name rather than by their spelling, so, for example, paths that
+// differ only in case on a case-insensitive file system are duplicates. The order of the result is unspecified.
 func UniquePaths(paths ...string) ([]string, error) {
-	set := make(map[string]struct{}, len(paths))
+	type entry struct {
+		path    string
+		lineage []os.FileInfo
+	}
+	entries := make([]entry, 0, len(paths))
 	for _, path := range paths {
 		actual, err := filepath.Abs(path)
 		if err != nil {
@@ -28,40 +34,53 @@ func UniquePaths(paths ...string) ([]string, error) {
 		if actual, err = filepath.EvalSymlinks(actual); err != nil {
 			return nil, errs.NewWithCause(path, err)
 		}
-		if _, exists := set[actual]; !exists {
-			add := true
-			for one := range set {
-				var p1, p2 string
-				if p1, err = filepath.Rel(one, actual); err != nil {
-					return nil, errs.NewWithCause(path, err)
-				}
-				if p2, err = filepath.Rel(actual, one); err != nil {
-					return nil, errs.NewWithCause(path, err)
-				}
-				prefixed := relAscends(p1)
-				if prefixed != relAscends(p2) {
-					if prefixed {
-						delete(set, one)
-					} else {
-						add = false
-						break
-					}
-				}
+		var lineage []os.FileInfo
+		if lineage, err = statLineage(actual); err != nil {
+			return nil, errs.NewWithCause(path, err)
+		}
+		add := true
+		for i := 0; i < len(entries); {
+			if containsSameFile(lineage, entries[i].lineage[0]) {
+				// actual is, or lies within, an existing entry.
+				add = false
+				break
 			}
-			if add {
-				set[actual] = struct{}{}
+			if containsSameFile(entries[i].lineage, lineage[0]) {
+				// An existing entry lies within actual.
+				entries = slices.Delete(entries, i, i+1)
+			} else {
+				i++
 			}
 		}
+		if add {
+			entries = append(entries, entry{path: actual, lineage: lineage})
+		}
 	}
-	result := make([]string, 0, len(set))
-	for p := range set {
-		result = append(result, p)
+	result := make([]string, len(entries))
+	for i, one := range entries {
+		result[i] = one.path
 	}
 	return result, nil
 }
 
-// relAscends reports whether a cleaned relative path (as returned by filepath.Rel) is exactly ".." or begins with a
-// ".." component. A name that merely starts with ".." (such as "..foo") is an ordinary descendant and must not match.
-func relAscends(rel string) bool {
-	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+// statLineage returns the info for the path followed by that of each of its ancestors.
+func statLineage(path string) ([]os.FileInfo, error) {
+	var lineage []os.FileInfo
+	for {
+		fi, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		lineage = append(lineage, fi)
+		parent := filepath.Dir(path)
+		if parent == path {
+			return lineage, nil
+		}
+		path = parent
+	}
+}
+
+// containsSameFile reports whether any of the infos describes the same file as fi.
+func containsSameFile(infos []os.FileInfo, fi os.FileInfo) bool {
+	return slices.ContainsFunc(infos, func(one os.FileInfo) bool { return os.SameFile(one, fi) })
 }

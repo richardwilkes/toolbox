@@ -33,18 +33,23 @@ func TestUniquePaths_DuplicatePaths(t *testing.T) {
 	if canSymlink {
 		c.NoError(os.Symlink(target, symlink))
 	}
+	upperTarget := filepath.Join(dir, "TARGET")
+	_, statErr := os.Stat(upperTarget)
+	caseInsensitive := statErr == nil
 	t.Chdir(filepath.Dir(dir))
 	for _, tc := range []struct {
-		paths   []string
-		want    []string
-		symlink bool
+		paths    []string
+		want     []string
+		symlink  bool
+		caseFold bool
 	}{
 		{want: []string{}},
 		{paths: []string{dir, dir, dir}, want: []string{resolved}},
 		{paths: []string{filepath.Base(dir), dir}, want: []string{resolved}},
 		{paths: []string{target, symlink}, want: []string{filepath.Join(resolved, "target")}, symlink: true},
+		{paths: []string{target, upperTarget}, want: []string{filepath.Join(resolved, "target")}, caseFold: true},
 	} {
-		if tc.symlink && !canSymlink {
+		if (tc.symlink && !canSymlink) || (tc.caseFold && !caseInsensitive) {
 			continue
 		}
 		result, err := xfilepath.UniquePaths(tc.paths...)
@@ -65,16 +70,25 @@ func TestUniquePaths_NestedPaths(t *testing.T) {
 	c.NoError(os.Mkdir(dotDotChild, 0o755))
 	resolvedDir := resolve(c, dir)
 	resolvedOther := resolve(c, other)
+	upperSubSubDir := filepath.Join(dir, "SUBDIR", "subsubdir")
+	_, statErr := os.Stat(upperSubSubDir)
+	caseInsensitive := statErr == nil
 	for _, tc := range []struct {
-		paths []string
-		want  []string
+		paths    []string
+		want     []string
+		caseFold bool
 	}{
 		{paths: []string{dir, subDir, subSubDir}, want: []string{resolvedDir}},
 		{paths: []string{dir, dotDotChild}, want: []string{resolvedDir}},
 		{paths: []string{dotDotChild, dir}, want: []string{resolvedDir}},
 		{paths: []string{dir, other}, want: []string{resolvedDir, resolvedOther}},
 		{paths: []string{dir, other, subDir}, want: []string{resolvedDir, resolvedOther}},
+		{paths: []string{subDir, upperSubSubDir}, want: []string{resolve(c, subDir)}, caseFold: true},
+		{paths: []string{upperSubSubDir, subDir}, want: []string{resolve(c, subDir)}, caseFold: true},
 	} {
+		if tc.caseFold && !caseInsensitive {
+			continue
+		}
 		result, err := xfilepath.UniquePaths(tc.paths...)
 		c.NoError(err)
 		slices.Sort(result)

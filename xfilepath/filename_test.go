@@ -39,6 +39,18 @@ func TestSanitizeName(t *testing.T) {
 		{name: "@start", sanitized: "@3start"},
 		{name: "file@end", sanitized: "file@3end"},
 		{name: "mid@dle", sanitized: "mid@3dle"},
+		{name: "a\x00b\x1f", sanitized: "a@x00b@x1F"},
+		{name: `What?<>"|*`, sanitized: "What@x3F@x3C@x3E@x22@x7C@x2A"},
+		{name: "name.", sanitized: "name@x2E"},
+		{name: "name ", sanitized: "name@x20"},
+		{name: "CON", sanitized: "@x43ON"},
+		{name: "Lpt1 .log", sanitized: "@x4Cpt1 .log"},
+		{name: "COM¹", sanitized: "@x43OM¹"},
+		{name: "CONIN$", sanitized: "@x43ONIN$"},
+		{name: "COM10", sanitized: "COM10"},
+		{name: "console", sanitized: "console"},
+		{name: "a\xffb\x80", sanitized: "a@xFFb@x80"},
+		{name: "a\uFFFDb", sanitized: "a\uFFFDb"},
 	} {
 		c.Equal(tc.sanitized, xfilepath.SanitizeName(tc.name), "SanitizeName(%q)", tc.name)
 		c.Equal(tc.name, xfilepath.UnsanitizeName(tc.sanitized), "UnsanitizeName(%q)", tc.sanitized)
@@ -65,6 +77,8 @@ func TestUnsanitizeName(t *testing.T) {
 
 	c.Equal("@x", xfilepath.UnsanitizeName("@x"))
 	c.Equal("@9", xfilepath.UnsanitizeName("@9"))
+	c.Equal("@x4", xfilepath.UnsanitizeName("@x4"))
+	c.Equal("a\xff@\xfeb", xfilepath.UnsanitizeName("a\xff@\xfeb"))
 }
 
 func TestBaseName(t *testing.T) {
@@ -91,7 +105,7 @@ func TestBaseName(t *testing.T) {
 	c.Equal(".config", xfilepath.BaseName(".config.yaml"))
 
 	c.Equal(".", xfilepath.BaseName("."))
-	c.Equal(".", xfilepath.BaseName(".."))
+	c.Equal("..", xfilepath.BaseName(".."))
 
 	// filepath.Base("") is ".", which has no extension, so BaseName("") is ".".
 	c.Equal(".", xfilepath.BaseName(""))
@@ -108,6 +122,7 @@ func TestTrimExtension(t *testing.T) {
 	c.Equal("/path/to/file", xfilepath.TrimExtension("/path/to/file.txt"))
 	if runtime.GOOS == xos.WindowsOS {
 		c.Equal("C:\\path\\to\\file", xfilepath.TrimExtension("C:\\path\\to\\file.txt"))
+		c.Equal(`\\host\share.x`, xfilepath.TrimExtension(`\\host\share.x`))
 	}
 
 	c.Equal("file.backup", xfilepath.TrimExtension("file.backup.txt"))
@@ -125,7 +140,9 @@ func TestTrimExtension(t *testing.T) {
 	c.Equal(".config", xfilepath.TrimExtension(".config.yaml"))
 
 	c.Equal(".", xfilepath.TrimExtension("."))
-	c.Equal(".", xfilepath.TrimExtension(".."))
+	c.Equal("..", xfilepath.TrimExtension(".."))
+	c.Equal("a/..", xfilepath.TrimExtension("a/.."))
+	c.Equal("..foo", xfilepath.TrimExtension("..foo"))
 
 	c.Equal("", xfilepath.TrimExtension(""))
 
