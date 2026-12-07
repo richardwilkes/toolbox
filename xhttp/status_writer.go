@@ -11,6 +11,7 @@ package xhttp
 
 import (
 	"bufio"
+	"errors"
 	"net"
 	"net/http"
 )
@@ -18,6 +19,7 @@ import (
 var (
 	_ http.ResponseWriter                       = &StatusWriter{}
 	_ http.Flusher                              = &StatusWriter{}
+	_ interface{ FlushError() error }           = &StatusWriter{}
 	_ http.Hijacker                             = &StatusWriter{}
 	_ http.Pusher                               = &StatusWriter{}
 	_ interface{ Unwrap() http.ResponseWriter } = &StatusWriter{}
@@ -30,19 +32,23 @@ type StatusWriter struct {
 	status      int
 	bytes       int
 	headOp      bool
+	upgrade     bool
 	wroteHeader bool
 }
 
 // NewStatusWriter creates a new StatusWriter.
 func NewStatusWriter(w http.ResponseWriter, req *http.Request) *StatusWriter {
 	return &StatusWriter{
-		w:      w,
-		status: http.StatusOK,
-		headOp: req.Method == http.MethodHead,
+		w:       w,
+		status:  http.StatusOK,
+		headOp:  req.Method == http.MethodHead,
+		upgrade: req.Header.Get("Upgrade") != "",
 	}
 }
 
-// Status returns the status that was set, or http.StatusOK if no call to WriteHeader() was made.
+// Status returns the final status the response was sent with, or http.StatusOK if WriteHeader() has not set one. If
+// the connection is hijacked before a status is set, the handler sends any status itself, so for a request with an
+// Upgrade header, such as a WebSocket handshake, http.StatusSwitchingProtocols is assumed instead.
 func (w *StatusWriter) Status() int {
 	return w.status
 }
@@ -53,9 +59,9 @@ func (w *StatusWriter) BytesWritten() int {
 }
 
 // HeaderWritten returns true once a response header has been committed, either explicitly via WriteHeader() or
-// implicitly by the first Write() that reaches the underlying writer. After that, a further WriteHeader() would be
-// ignored (and logged as superfluous), so callers such as panic recovery can use this to decide whether a status can
-// still be set.
+// implicitly by the first Write() or Flush() that reaches the underlying writer, or once the connection has been
+// hijacked. After that, a further WriteHeader() would be ignored (and logged), so callers such as panic recovery can
+// use this to decide whether a status can still be set.
 func (w *StatusWriter) HeaderWritten() bool {
 	return w.wroteHeader
 }
@@ -65,36 +71,57 @@ func (w *StatusWriter) Header() http.Header {
 	return w.w.Header()
 }
 
-// Write implements http.ResponseWriter. For HEAD requests, the data is discarded (and not counted) but reported as
-// written.
+// Write implements http.ResponseWriter. For HEAD requests, the data is passed on, since net/http uses it to fill in
+// headers such as Content-Type and Content-Length, but not counted, since no body is sent.
 func (w *StatusWriter) Write(data []byte) (int, error) {
-	if w.headOp {
-		return len(data), nil
-	}
 	w.wroteHeader = true // The first write commits the implicit 200 header on the underlying writer.
 	n, err := w.w.Write(data)
-	w.bytes += n
+	if !w.headOp {
+		w.bytes += n
+	}
 	return n, err
 }
 
-// WriteHeader implements http.ResponseWriter.
+// WriteHeader implements http.ResponseWriter. A 1xx interim status other than 101 Switching Protocols, which net/http
+// treats as final, is passed on without being recorded, since the final status follows it. Once the header has been
+// committed, a call changes nothing, as the underlying writer ignores it.
 func (w *StatusWriter) WriteHeader(status int) {
+	w.w.WriteHeader(status)
+	if w.wroteHeader ||
+		(status >= http.StatusContinue && status < http.StatusOK && status != http.StatusSwitchingProtocols) {
+		return
+	}
 	w.wroteHeader = true
 	w.status = status
-	w.w.WriteHeader(status)
 }
 
 // Flush implements http.Flusher.
 func (w *StatusWriter) Flush() {
-	if f, ok := w.w.(http.Flusher); ok {
-		f.Flush()
-	}
+	_ = w.FlushError() //nolint:errcheck // http.Flusher has no way to report it
 }
 
-// Hijack implements http.Hijacker.
+// FlushError is Flush, returning any failure, or http.ErrNotSupported if the underlying writer cannot flush. It is what
+// http.ResponseController.Flush calls.
+func (w *StatusWriter) FlushError() error {
+	err := http.NewResponseController(w.w).Flush()
+	if !errors.Is(err, http.ErrNotSupported) {
+		w.wroteHeader = true // Flushing commits the implicit 200 header, as a Write does.
+	}
+	return err
+}
+
+// Hijack implements http.Hijacker. A successful hijack counts as committing the header, since no status can be sent
+// afterward.
 func (w *StatusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if hijacker, ok := w.w.(http.Hijacker); ok {
-		return hijacker.Hijack()
+		conn, rw, err := hijacker.Hijack()
+		if err == nil {
+			if !w.wroteHeader && w.upgrade {
+				w.status = http.StatusSwitchingProtocols
+			}
+			w.wroteHeader = true
+		}
+		return conn, rw, err
 	}
 	return nil, nil, http.ErrNotSupported
 }

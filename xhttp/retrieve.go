@@ -11,6 +11,7 @@ package xhttp
 
 import (
 	"context"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -62,10 +63,10 @@ func RetrieveDataWithLimit(ctx context.Context, client *http.Client, filePathOrU
 	}
 	var data []byte
 	if data, err = io.ReadAll(reader); err != nil {
-		return nil, errs.NewWithCause(filePathOrURL, err)
+		return nil, errs.NewWithCause(redactURL(filePathOrURL), err)
 	}
 	if enforceLimit && int64(len(data)) > maxBytes {
-		return nil, errs.Newf("data from %s exceeds maximum of %d bytes", filePathOrURL, maxBytes)
+		return nil, errs.Newf("data from %s exceeds maximum of %d bytes", redactURL(filePathOrURL), maxBytes)
 	}
 	return data, nil
 }
@@ -78,7 +79,11 @@ func StreamData(ctx context.Context, client *http.Client, filePathOrURL string) 
 	if HasHTTPOrFileURLPrefix(filePathOrURL) {
 		u, err := url.Parse(filePathOrURL)
 		if err != nil {
-			return nil, errs.NewWithCause(filePathOrURL, err)
+			// The url.Error repeats the URL as given, password included, so keep only its cause.
+			if urlErr, ok := errors.AsType[*url.Error](err); ok {
+				err = urlErr.Err
+			}
+			return nil, errs.NewWithCause(redactURL(filePathOrURL), err)
 		}
 		switch u.Scheme {
 		case ProtocolFile:
@@ -96,16 +101,16 @@ func StreamData(ctx context.Context, client *http.Client, filePathOrURL string) 
 				client = http.DefaultClient
 			}
 			if rsp, err = client.Do(req); err != nil {
-				return nil, errs.NewWithCause(filePathOrURL, err)
+				return nil, errs.NewWithCause(redactURL(filePathOrURL), err)
 			}
 			if rsp.StatusCode < 200 || rsp.StatusCode > 299 {
 				xio.DiscardAndCloseIgnoringErrors(rsp.Body)
-				return nil, errs.NewWithCause(filePathOrURL, errs.Newf("received status %d (%s)", rsp.StatusCode, rsp.Status))
+				return nil, errs.NewWithCause(redactURL(filePathOrURL), errs.Newf("received status %d (%s)", rsp.StatusCode, rsp.Status))
 			}
 			return rsp.Body, nil
 		default:
 			// Unreachable given the HasHTTPOrFileURLPrefix check above.
-			return nil, errs.Newf("invalid url: %s", filePathOrURL)
+			return nil, errs.Newf("invalid url: %s", redactURL(filePathOrURL))
 		}
 	}
 	r, err := os.Open(filePathOrURL)
@@ -127,7 +132,7 @@ func fileURLToPath(u *url.URL) (string, error) {
 		host = ""
 	}
 	if host != "" && !strings.EqualFold(host, "localhost") {
-		return "", errs.Newf("unsupported host in file URL: %s", u.String())
+		return "", errs.Newf("unsupported host in file URL: %s", redactURL(u.String()))
 	}
 	if runtime.GOOS == xos.WindowsOS {
 		// Windows file URLs encode drive paths as /C:/path; strip the leading slash so os.Open sees C:/path.
@@ -137,6 +142,29 @@ func fileURLToPath(u *url.URL) (string, error) {
 		p = filepath.FromSlash(p)
 	}
 	return p, nil
+}
+
+// redactURL returns filePathOrURL with the password in a URL's userinfo replaced by "***", as net/http does in its
+// errors, for use in an error message. It works on the text, finding the userinfo as url.Parse does, so it also covers
+// a URL that url.Parse rejects.
+func redactURL(filePathOrURL string) string {
+	if !HasHTTPOrFileURLPrefix(filePathOrURL) {
+		return filePathOrURL
+	}
+	start := strings.Index(filePathOrURL, "://") + 3
+	authority := filePathOrURL[start:]
+	if i := strings.IndexAny(authority, "/?#"); i >= 0 {
+		authority = authority[:i]
+	}
+	at := strings.LastIndexByte(authority, '@')
+	if at < 0 {
+		return filePathOrURL
+	}
+	colon := strings.IndexByte(authority[:at], ':')
+	if colon < 0 {
+		return filePathOrURL
+	}
+	return filePathOrURL[:start+colon+1] + "***" + filePathOrURL[start+at:]
 }
 
 func isASCIILetter(b byte) bool {

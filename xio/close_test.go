@@ -86,33 +86,53 @@ func TestDiscardAndCloseIgnoringErrors(t *testing.T) {
 	}
 }
 
-// blockingReadCloser blocks in Read until it is closed, simulating a source that stalls without delivering data or EOF.
+// blockingReadCloser blocks in Read until released, simulating a source that stalls without delivering data or EOF.
+// Close releases a blocked Read only if closeReleasesRead is set; otherwise, as with a net/http client response body,
+// the Read stays blocked after Close returns.
 type blockingReadCloser struct {
-	closeCh chan struct{}
-	once    sync.Once
-	closed  atomic.Bool
+	releaseCh         chan struct{}
+	once              sync.Once
+	closed            atomic.Bool
+	closeReleasesRead bool
 }
 
 func (r *blockingReadCloser) Read(_ []byte) (int, error) {
-	<-r.closeCh
+	<-r.releaseCh
 	return 0, io.EOF
 }
 
+func (r *blockingReadCloser) release() {
+	r.once.Do(func() { close(r.releaseCh) })
+}
+
 func (r *blockingReadCloser) Close() error {
-	r.once.Do(func() { close(r.closeCh) })
 	r.closed.Store(true)
+	if r.closeReleasesRead {
+		r.release()
+	}
 	return nil
 }
 
 func TestDiscardAndCloseIgnoringErrors_TimeBound(t *testing.T) {
 	c := check.New(t)
-	rc := &blockingReadCloser{closeCh: make(chan struct{})}
-	start := time.Now()
-	xio.DiscardAndCloseIgnoringErrors(rc)
-	elapsed := time.Since(start)
-	// The time bound must fire and close the stalled reader rather than hanging indefinitely.
-	c.True(rc.closed.Load())
-	c.True(elapsed < 5*time.Second)
+	for _, closeReleasesRead := range []bool{true, false} {
+		rc := &blockingReadCloser{releaseCh: make(chan struct{}), closeReleasesRead: closeReleasesRead}
+		done := make(chan struct{})
+		go func() {
+			xio.DiscardAndCloseIgnoringErrors(rc)
+			close(done)
+		}()
+		var returned bool
+		select {
+		case <-done:
+			returned = true
+		case <-time.After(5 * time.Second):
+		}
+		rc.release()
+		// The time bound must close the stalled reader and return, even if the Close doesn't interrupt the Read.
+		c.True(returned, "closeReleasesRead=%v", closeReleasesRead)
+		c.True(rc.closed.Load(), "closeReleasesRead=%v", closeReleasesRead)
+	}
 }
 
 func TestCloseLoggingAnyError(t *testing.T) {

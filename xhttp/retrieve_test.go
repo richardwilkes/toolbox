@@ -190,6 +190,36 @@ func TestRetrieveData_HTTPErrorStatus(t *testing.T) {
 	c.HasError(err)
 }
 
+// TestRetrieveDataErrorsRedactPassword verifies that an error from retrieving a URL whose userinfo holds a password
+// does not reveal the password.
+func TestRetrieveDataErrorsRedactPassword(t *testing.T) {
+	c := check.New(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/forbidden" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Write(bytes.Repeat([]byte("x"), 100)) //nolint:errcheck // Can't fail for test, so no need to check
+	}))
+	defer server.Close()
+	stopped := httptest.NewServer(http.NotFoundHandler())
+	stopped.Close()
+	const userinfo = "://alice:s3cr3t@"
+	for _, u := range []string{
+		strings.Replace(server.URL, "://", userinfo, 1) + "/forbidden",
+		strings.Replace(server.URL, "://", userinfo, 1) + "/over-limit",
+		strings.Replace(stopped.URL, "://", userinfo, 1),
+		"http" + userinfo + "%41:8080/",
+		"file" + userinfo + "otherhost/x",
+	} {
+		_, err := xhttp.RetrieveDataWithLimit(context.Background(), nil, u, 10)
+		c.HasError(err, u)
+		if err != nil {
+			c.NotContains(err.Error(), "s3cr3t", u)
+		}
+	}
+}
+
 func TestRetrieveData_FileNotFound(t *testing.T) {
 	c := check.New(t)
 	_, err := xhttp.RetrieveData(context.Background(), nil, "nonexistent_file_123456789.txt")

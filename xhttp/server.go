@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/richardwilkes/toolbox/v2/xio"
 	"github.com/richardwilkes/toolbox/v2/xos"
 	"github.com/richardwilkes/toolbox/v2/xreflect"
 )
@@ -91,16 +92,23 @@ type Server struct {
 	err             error
 	started         chan struct{}
 	stopped         chan struct{}
+	shutdownDone    chan struct{}
 	protocol        string
 	certFile        string
 	keyFile         string
 	lock            sync.Mutex
 	stopID          int
 	stopGracePeriod time.Duration
+	ran             bool
+	stopRequested   bool
 }
 
-// NewServer creates a new HTTP server. It is not started until Run is called.
+// NewServer creates a new HTTP server. It is not started until Run is called. Returns an error if only one of CertFile
+// and KeyFile is set.
 func NewServer(cfg *ServerConfig) (*Server, error) {
+	if (cfg.CertFile == "") != (cfg.KeyFile == "") {
+		return nil, errors.New("CertFile and KeyFile must be set together")
+	}
 	port := cfg.Port
 	if port < 1 || port > 65535 {
 		port = 0
@@ -122,6 +130,7 @@ func NewServer(cfg *ServerConfig) (*Server, error) {
 		keyFile:         cfg.KeyFile,
 		started:         make(chan struct{}),
 		stopped:         make(chan struct{}),
+		shutdownDone:    make(chan struct{}),
 		stopGracePeriod: cfg.StopGracePeriod,
 	}
 	if s.stopGracePeriod <= 0 {
@@ -151,18 +160,27 @@ func (s *Server) Protocol() string {
 	return s.protocol
 }
 
-// Run the server. It blocks until the server stops or an error occurs. If the server terminates due to a serve-time
-// error (anything other than a clean shutdown), that error is returned here as well as being made available via Error.
+// Run the server. It blocks until the server stops or an error occurs. If the server cannot listen, or terminates due
+// to a serve-time error (anything other than a clean shutdown), that error is returned here as well as being made
+// available via Error. A server runs only once; later calls return an error. If Stop was called first, Run returns nil
+// without serving.
 func (s *Server) Run() error {
 	s.lock.Lock()
-	started := s.stopID != 0
-	if started {
+	if s.ran {
 		s.lock.Unlock()
 		return errors.New("server has already been started")
 	}
+	s.ran = true
+	if s.stopRequested {
+		// Stop has already marked the server stopped.
+		s.lock.Unlock()
+		return nil
+	}
 	listener, err := net.Listen("tcp", s.server.Addr)
 	if err != nil {
+		s.err = err
 		s.lock.Unlock()
+		close(s.stopped)
 		return err
 	}
 	s.listenerAddress = listener.Addr()
@@ -182,13 +200,20 @@ func (s *Server) Run() error {
 	} else {
 		err = s.server.Serve(listener)
 	}
-	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+	// Serve closes the listener, but ServeTLS does not when it fails before serving.
+	xio.CloseIgnoringErrors(listener)
+	if errors.Is(err, http.ErrServerClosed) {
+		// Serve returns as soon as Stop begins shutting down, so wait for Stop to finish; the server counts as stopped
+		// only once its connections are done.
+		<-s.shutdownDone
+		return nil
+	}
+	if err != nil {
 		s.lock.Lock()
 		s.err = err
 		s.lock.Unlock()
-		return err
 	}
-	return nil
+	return err
 }
 
 // ListenerAddress returns the address of the underlying listener. This will return nil until the server is started.
@@ -208,9 +233,13 @@ func (s *Server) Started() bool {
 	}
 }
 
-// WaitForStart blocks until the server starts. If the server is already started, it returns immediately.
+// WaitForStart blocks until the server starts, or stops without having started, as it does when it cannot listen. If
+// either has already happened, it returns immediately.
 func (s *Server) WaitForStart() {
-	<-s.started
+	select {
+	case <-s.started:
+	case <-s.stopped:
+	}
 }
 
 // Stopped returns true if the server is stopped.
@@ -235,36 +264,56 @@ func (s *Server) Error() error {
 	return s.err
 }
 
-// Stop the server. It blocks until the server stops or the grace period is reached. If you call this from within a
-// handler, you should call it asynchronously since the server attempts to allow existing requests to complete.
+// Stop the server. It blocks until the server stops or the grace period is reached, at which point the connections
+// still in use are closed. If you call this from within a handler, you should call it asynchronously since the server
+// attempts to allow existing requests to complete. If Run has not been called yet, Stop marks the server stopped, so
+// Run will not serve.
 func (s *Server) Stop() {
 	s.lock.Lock()
-	defer s.lock.Unlock()
-	if s.stopID == 0 {
+	if !s.ran {
+		if !s.stopRequested {
+			s.stopRequested = true
+			close(s.stopped)
+		}
+		s.lock.Unlock()
 		return
 	}
+	if s.stopID == 0 {
+		s.lock.Unlock()
+		return
+	}
+	if s.stopRequested {
+		// Another call is stopping the server.
+		s.lock.Unlock()
+		<-s.stopped
+		return
+	}
+	s.stopRequested = true
 	address := s.listenerAddress.String()
+	// Release the lock while shutting down, so the handlers being waited for can call ListenerAddress and Error.
+	s.lock.Unlock()
 	s.logger.Info("stopping " + s.protocol + " server listening on " + address)
-	defer func() {
-		xos.CancelRunAtExit(s.stopID)
-		s.stopID = 0
-		s.logger.Info(s.protocol + " server listening on " + address + " has stopped")
-	}()
 	ctx, cancel := context.WithTimeout(context.Background(), s.stopGracePeriod)
 	defer cancel()
 	if err := s.server.Shutdown(ctx); err != nil {
+		// The grace period ran out, so close the connections still in use, which cancels their requests' contexts.
+		xio.CloseIgnoringErrors(s.server)
+		s.lock.Lock()
 		s.err = err
+		s.lock.Unlock()
 	}
+	close(s.shutdownDone)
+	<-s.stopped
+	s.logger.Info(s.protocol + " server listening on " + address + " has stopped")
 }
 
 // ServeHTTP implements the http.Handler interface.
 func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	logger := s.logger.With(
+	md := &Metadata{Logger: s.logger.With(
 		"method", req.Method,
 		"url", req.URL.String(),
 		"client-ip", ClientIP(req),
-	)
-	md := &Metadata{Logger: logger}
+	)}
 	sw := NewStatusWriter(w, req)
 	started := time.Now()
 	defer func() {
@@ -277,19 +326,32 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		} else {
 			msg = md.LogMsg
 		}
-		logger.Info(msg,
+		md.Logger.Info(msg,
 			"status", sw.Status(),
 			"bytes", sw.BytesWritten(),
 			slog.String("elapsed", fmt.Sprintf("%d.%03dms", millis, micros)),
 		)
 	}()
-	defer xos.PanicRecovery(func(err error) {
-		logger.Error("recovered from panic in handler", "error", err)
-		// Send the 500 through the StatusWriter so the access log records it, but only if no header has been committed
-		// yet; otherwise a further WriteHeader would be ignored and logged as superfluous.
-		if !sw.HeaderWritten() {
-			sw.WriteHeader(http.StatusInternalServerError)
+	aborted := false
+	defer func() {
+		if aborted {
+			// As net/http does for a panicking handler, abort the response, part of which may have been sent, rather
+			// than let it complete as if whole. net/http does not log this panic value.
+			panic(http.ErrAbortHandler)
 		}
+	}()
+	defer xos.PanicRecovery(func(err error) {
+		if errors.Is(err, http.ErrAbortHandler) {
+			aborted = true
+			return
+		}
+		md.Logger.Error("recovered from panic in handler", "error", err)
+		if sw.HeaderWritten() {
+			aborted = true
+			return
+		}
+		// Send the 500 through the StatusWriter so the access log records it.
+		sw.WriteHeader(http.StatusInternalServerError)
 	})
 	ctx := metadataInContext(req.Context(), md)
 	if s.server.WriteTimeout > 0 {
