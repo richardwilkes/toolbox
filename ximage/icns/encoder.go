@@ -17,6 +17,7 @@ import (
 	"image/draw"
 	"image/png"
 	"io"
+	"math"
 	"slices"
 
 	"github.com/richardwilkes/toolbox/v2/errs"
@@ -40,7 +41,8 @@ type iconInfo struct {
 }
 
 // Encode one or more images into an .icns. At least one image must be provided and each must be square with a size of
-// 1024, 512, 256, 128, 64, 32, or 16 (macOS recommends providing all of them).
+// 1024, 512, 256, 128, 64, 32, or 16 (macOS recommends providing all of them). Encoding fails if the result would
+// exceed the 4 GiB a 32-bit length can describe.
 func Encode(w io.Writer, images ...image.Image) error {
 	if len(images) == 0 {
 		return errs.New("must supply at least 1 image")
@@ -110,9 +112,12 @@ func Encode(w io.Writer, images ...image.Image) error {
 			return errs.New("invalid image size")
 		}
 	}
-	totalBytes := 8 + 8*len(info)
+	totalBytes := 8 + 8*uint64(len(info))
 	for _, one := range info {
-		totalBytes += len(one.buffer)
+		totalBytes += uint64(len(one.buffer))
+	}
+	if totalBytes > math.MaxUint32 {
+		return errs.New("too much image data - .icns length is limited to 32 bits")
 	}
 	if err := binary.Write(w, binary.BigEndian, header{
 		Magic:  [4]uint8{'i', 'c', 'n', 's'},
@@ -136,9 +141,12 @@ func Encode(w io.Writer, images ...image.Image) error {
 
 func createPNGData(img image.Image, iconType [4]byte) (*iconInfo, error) {
 	var buffer bytes.Buffer
-	if _, ok := img.(*image.RGBA); !ok {
+	switch img.(type) {
+	case *image.RGBA, *image.NRGBA:
+	default:
+		// Convert to non-premultiplied, as PNG stores, so translucent pixels don't lose color precision.
 		bounds := img.Bounds()
-		m := image.NewRGBA(bounds)
+		m := image.NewNRGBA(bounds)
 		draw.Draw(m, bounds, img, bounds.Min, draw.Src)
 		img = m
 	}

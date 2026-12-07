@@ -11,6 +11,7 @@ package ximage
 
 import (
 	"image"
+	"math"
 
 	"golang.org/x/image/draw"
 )
@@ -66,7 +67,7 @@ func StackAt(images ...*ImageAt) image.Image {
 			height = h
 		}
 	}
-	base := image.NewRGBA(image.Rect(0, 0, width, height))
+	base := image.NewRGBA(image.Rect(0, 0, width-x, height-y))
 	for _, img := range images {
 		bounds := img.Image.Bounds()
 		draw.Copy(base, image.Pt(img.Origin.X-x, img.Origin.Y-y), img.Image, bounds, draw.Over, nil)
@@ -116,12 +117,11 @@ func ScaleTo(img image.Image, sizes []image.Point) []image.Image {
 }
 
 // ScaleProportionally returns the width and height that are closest to the desired values without distorting the size.
+// A nonzero dimension stays nonzero when both desired dimensions are positive.
 func ScaleProportionally(currentWidth, currentHeight, desiredWidth, desiredHeight int) (width, height int) {
 	if desiredWidth != currentWidth || desiredHeight != currentHeight {
-		scaleX := float64(desiredWidth) / float64(currentWidth)
-		scaleY := float64(desiredHeight) / float64(currentHeight)
-		scale := min(scaleX, scaleY)
-		return int(float64(currentWidth) * scale), int(float64(currentHeight) * scale)
+		scale := fitScale(currentWidth, currentHeight, desiredWidth, desiredHeight)
+		return scaleDim(currentWidth, scale), scaleDim(currentHeight, scale)
 	}
 	return currentWidth, currentHeight
 }
@@ -130,24 +130,45 @@ func ScaleProportionally(currentWidth, currentHeight, desiredWidth, desiredHeigh
 // size, but won't decrease the current values.
 func ScaleUpProportionally(currentWidth, currentHeight, desiredWidth, desiredHeight int) (width, height int) {
 	if desiredWidth != currentWidth || desiredHeight != currentHeight {
-		scaleX := float64(desiredWidth) / float64(currentWidth)
-		scaleY := float64(desiredHeight) / float64(currentHeight)
-		if scale := min(scaleX, scaleY); scale > 1 {
-			return int(float64(currentWidth) * scale), int(float64(currentHeight) * scale)
+		if scale := fitScale(currentWidth, currentHeight, desiredWidth, desiredHeight); scale > 1 {
+			return scaleDim(currentWidth, scale), scaleDim(currentHeight, scale)
 		}
 	}
 	return currentWidth, currentHeight
 }
 
 // ScaleDownProportionally returns the width and height that are closest to the desired values without distorting the
-// size, but won't increase the current values.
+// size, but won't increase the current values. A nonzero dimension stays nonzero when both desired dimensions are
+// positive.
 func ScaleDownProportionally(currentWidth, currentHeight, desiredWidth, desiredHeight int) (width, height int) {
 	if desiredWidth != currentWidth || desiredHeight != currentHeight {
-		scaleX := float64(desiredWidth) / float64(currentWidth)
-		scaleY := float64(desiredHeight) / float64(currentHeight)
-		if scale := min(scaleX, scaleY); scale < 1 {
-			return int(float64(currentWidth) * scale), int(float64(currentHeight) * scale)
+		if scale := fitScale(currentWidth, currentHeight, desiredWidth, desiredHeight); scale < 1 {
+			return scaleDim(currentWidth, scale), scaleDim(currentHeight, scale)
 		}
 	}
 	return currentWidth, currentHeight
+}
+
+// fitScale returns the largest factor by which the current size can be scaled to fit within the desired size. A zero
+// current dimension stays zero at any factor, so it places no constraint; if both are zero, the factor is 1.
+func fitScale(currentWidth, currentHeight, desiredWidth, desiredHeight int) float64 {
+	switch {
+	case currentWidth == 0 && currentHeight == 0:
+		return 1
+	case currentWidth == 0:
+		return float64(desiredHeight) / float64(currentHeight)
+	case currentHeight == 0:
+		return float64(desiredWidth) / float64(currentWidth)
+	default:
+		return min(float64(desiredWidth)/float64(currentWidth), float64(desiredHeight)/float64(currentHeight))
+	}
+}
+
+// scaleDim returns dim multiplied by scale and rounded, keeping a positive dim at least 1 when scale is positive.
+func scaleDim(dim int, scale float64) int {
+	scaled := int(math.Round(float64(dim) * scale))
+	if scaled == 0 && dim > 0 && scale > 0 {
+		return 1
+	}
+	return scaled
 }

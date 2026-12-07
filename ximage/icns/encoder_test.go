@@ -13,6 +13,8 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"image/draw"
+	"image/png"
 	"testing"
 
 	"github.com/richardwilkes/toolbox/v2/check"
@@ -72,6 +74,26 @@ func TestEncodeDoesNotReorderCallerSlice(t *testing.T) {
 	var buf bytes.Buffer
 	c.NoError(icns.Encode(&buf, images...))
 	c.Equal(widthsBefore, widths(images))
+}
+
+// TestEncodePNGPreservesTranslucentColor ensures PNG entries store non-premultiplied color exactly, rather than
+// round-tripping translucent pixels through 8-bit premultiplied RGBA.
+func TestEncodePNGPreservesTranslucentColor(t *testing.T) {
+	c := check.New(t)
+	want := color.NRGBA{R: 200, G: 100, B: 50, A: 3}
+	for _, img := range []draw.Image{
+		image.NewNRGBA(image.Rect(0, 0, 64, 64)),
+		image.NewNRGBA64(image.Rect(0, 0, 64, 64)),
+	} {
+		img.Set(0, 0, want)
+		var buf bytes.Buffer
+		c.NoError(icns.Encode(&buf, img))
+		data := buf.Bytes()
+		c.Equal("ic12", string(data[8:12]))
+		decoded, err := png.Decode(bytes.NewReader(data[16:]))
+		c.NoError(err)
+		c.Equal(want, color.NRGBAModel.Convert(decoded.At(0, 0)), "%T", img)
+	}
 }
 
 func widths(images []image.Image) []int {
