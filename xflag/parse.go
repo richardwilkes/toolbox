@@ -12,15 +12,20 @@ package xflag
 import (
 	"flag"
 	"maps"
+	"os"
 	"slices"
 )
 
 var postParseFuncs = make(map[int][]func())
 
-// Parse parses the command-line flags from os.Args[1:], then calls any post-parse functions added with
-// AddPostParseFunc. Must be called after all flags are defined and before flags are accessed by the program.
-func Parse() {
-	flag.Parse()
+// Parse parses the command-line flags from os.Args[1:] into flag.CommandLine, then calls any post-parse functions added
+// with AddPostParseFunc. If flag.CommandLine uses flag.ContinueOnError and parsing fails, the error is returned and the
+// post-parse functions are not called. Must be called after all flags are defined and before flags are accessed by the
+// program.
+func Parse() error {
+	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
+		return err
+	}
 	if len(postParseFuncs) > 0 {
 		for _, priority := range slices.Sorted(maps.Keys(postParseFuncs)) {
 			for _, f := range postParseFuncs[priority] {
@@ -28,6 +33,7 @@ func Parse() {
 			}
 		}
 	}
+	return nil
 }
 
 // AddPostParseFunc adds a function to be called after Parse has parsed the flags. Functions run in ascending priority

@@ -18,6 +18,7 @@ import (
 	"github.com/richardwilkes/toolbox/v2/i18n"
 	"github.com/richardwilkes/toolbox/v2/xos"
 	"github.com/richardwilkes/toolbox/v2/xterm"
+	"github.com/richardwilkes/toolbox/v2/xunicode"
 )
 
 // SetUsage replaces the Usage function of flagSet with one that provides more information. A nil flagSet means
@@ -75,36 +76,32 @@ func SetUsage(flagSet *flag.FlagSet, description, argsUsage string, hiddenFlags 
 			zero  bool
 		}
 		var flags []state
+		var zeroErrs []error
 		largest := 0
 		flagSet.VisitAll(func(f *flag.Flag) {
 			if hidden[f.Name] {
 				return
 			}
 			argName, revisedUsage := flag.UnquoteUsage(f)
-			size := 3 + len([]rune(f.Name))
+			size := 3 + displayWidth(f.Name)
 			if argName != "" {
-				size += 3 + len([]rune(argName))
+				size += 3 + displayWidth(argName)
 			}
 			if largest < size {
 				largest = size
 			}
-			t := reflect.TypeOf(f.Value)
-			var z reflect.Value
-			if t.Kind() == reflect.Pointer {
-				z = reflect.New(t.Elem())
-			} else {
-				z = reflect.Zero(t)
-			}
-			v, ok := z.Interface().(flag.Value)
-			if !ok {
-				panic("unable to call .String() on flag: -" + f.Name)
+			zero, err := isZeroValue(f)
+			if err != nil {
+				// As flag.PrintDefaults does, omit the default and report the panic after the options.
+				zeroErrs = append(zeroErrs, err)
+				zero = true
 			}
 			flags = append(flags, state{
 				flag:  f,
 				name:  argName,
 				usage: revisedUsage,
 				size:  size,
-				zero:  f.DefValue == v.String(),
+				zero:  zero,
 			})
 		})
 		if len(flags) != 0 {
@@ -132,6 +129,42 @@ func SetUsage(flagSet *flag.FlagSet, description, argsUsage string, hiddenFlags 
 				w.WrapText(prefix+strings.Repeat(" ", 1+largest-f.size), full)
 			}
 		}
+		if len(zeroErrs) != 0 {
+			w.WriteByte('\n')
+			for _, err := range zeroErrs {
+				w.WrapText("", err.Error())
+			}
+		}
 		w.WriteByte('\n')
 	}
+}
+
+func displayWidth(s string) int {
+	var n int
+	for _, r := range s {
+		n += xunicode.RuneWidth(r)
+	}
+	return n
+}
+
+// isZeroValue reports whether f.DefValue matches String called on a zero value of f.Value's type, or on a pointer to a
+// zero value when that type is a pointer. A panic in String is returned as an error, as flag.PrintDefaults does.
+func isZeroValue(f *flag.Flag) (zero bool, err error) {
+	t := reflect.TypeOf(f.Value)
+	var z reflect.Value
+	if t.Kind() == reflect.Pointer {
+		z = reflect.New(t.Elem())
+	} else {
+		z = reflect.Zero(t)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			if t.Kind() == reflect.Pointer {
+				t = t.Elem()
+			}
+			err = fmt.Errorf("panic calling String method on zero %v for flag -%s: %v", t, f.Name, r)
+		}
+	}()
+	//nolint:errcheck // z has f.Value's dynamic type, so it always implements flag.Value
+	return f.DefValue == z.Interface().(flag.Value).String(), nil
 }

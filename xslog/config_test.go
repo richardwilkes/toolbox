@@ -42,7 +42,7 @@ func TestConfig(t *testing.T) {
 			os.Args = append(os.Args, "-console")
 		}
 		c.AddFlags()
-		xflag.Parse()
+		xos.ExitIfErr(xflag.Parse())
 		slog.Info("test message")
 		xos.Exit(0)
 	}

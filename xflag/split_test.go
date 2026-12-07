@@ -60,6 +60,9 @@ func TestSplitCommandLine(t *testing.T) {
 	splitChecker(c, `a"b"'c'd`, []string{"abcd"}, false)
 	splitChecker(c, `x""y`, []string{"xy"}, false)
 	splitChecker(c, `a''b c`, []string{"ab", "c"}, false)
+	// A NUL outside quotes is ordinary text, not a quote closer.
+	splitChecker(c, "r\x00m -rf", []string{"r\x00m", "-rf"}, false)
+	splitChecker(c, "cmd \x00", []string{"cmd", "\x00"}, false)
 }
 
 func splitChecker(c check.Checker, in string, expected []string, shouldErr bool) {
@@ -97,6 +100,9 @@ func TestSplitCommandLineWithoutEscapes(t *testing.T) {
 	splitWithoutEscapesChecker(c, `--name="John Doe"`, []string{"--name=John Doe"}, false)
 	splitWithoutEscapesChecker(c, `cmd 'a b'c`, []string{"cmd", "a bc"}, false)
 	splitWithoutEscapesChecker(c, `x""y`, []string{"xy"}, false)
+	// A NUL outside quotes is ordinary text, not a quote closer.
+	splitWithoutEscapesChecker(c, "r\x00m -rf", []string{"r\x00m", "-rf"}, false)
+	splitWithoutEscapesChecker(c, "cmd \x00", []string{"cmd", "\x00"}, false)
 }
 
 func splitWithoutEscapesChecker(c check.Checker, in string, expected []string, shouldErr bool) {

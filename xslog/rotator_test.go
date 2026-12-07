@@ -171,6 +171,10 @@ func TestRotatorWithNilConfig(t *testing.T) {
 }
 
 func TestRotatorAddFlags(t *testing.T) {
+	// AddFlags uses the global flag.CommandLine, so save and restore it.
+	savedCommandLine := flag.CommandLine
+	defer func() { flag.CommandLine = savedCommandLine }()
+	flag.CommandLine = flag.NewFlagSet("xslog-test", flag.ContinueOnError)
 	var r xslog.Rotator
 	r.AddFlags()
 	hasFile := false

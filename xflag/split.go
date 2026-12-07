@@ -28,7 +28,7 @@ func SplitCommandLine(command string) ([]string, error) {
 			tokenStarted = true
 		case ch == '\\':
 			escapeNext = true
-		case lookingForQuote == ch:
+		case lookingForQuote != 0 && lookingForQuote == ch:
 			lookingForQuote = 0
 		case lookingForQuote != 0:
 			current = append(current, ch)
@@ -67,7 +67,7 @@ func SplitCommandLineWithoutEscapes(command string) ([]string, error) {
 	current := make([]rune, 0, len(command))
 	for _, ch := range command {
 		switch {
-		case lookingForQuote == ch:
+		case lookingForQuote != 0 && lookingForQuote == ch:
 			lookingForQuote = 0
 		case lookingForQuote != 0:
 			current = append(current, ch)

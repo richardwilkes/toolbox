@@ -26,6 +26,10 @@ func TestLevelValueSet(t *testing.T) {
 }
 
 func TestLevelValueAddFlags(t *testing.T) {
+	// AddFlags uses the global flag.CommandLine, so save and restore it.
+	savedCommandLine := flag.CommandLine
+	defer func() { flag.CommandLine = savedCommandLine }()
+	flag.CommandLine = flag.NewFlagSet("xslog-test", flag.ContinueOnError)
 	var v xslog.LevelValue
 	v.AddFlags()
 	hasLevel := false

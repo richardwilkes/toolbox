@@ -12,6 +12,7 @@ package xflag_test
 import (
 	"flag"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/richardwilkes/toolbox/v2/check"
@@ -40,8 +41,25 @@ func TestParsePostParseOrdering(t *testing.T) {
 	xflag.AddPostParseFunc(10, func() { order = append(order, "p10-b") })
 	xflag.AddPostParseFunc(0, func() { order = append(order, "p0") })
 
-	xflag.Parse()
+	c.NoError(xflag.Parse())
 
 	c.Equal("supplied", *flagValue)
 	c.Equal([]string{"p-5", "p0", "p10-a", "p10-b"}, order)
+}
+
+func TestParseErrorSkipsPostParseFuncs(t *testing.T) {
+	c := check.New(t)
+	savedArgs := os.Args
+	savedCommandLine := flag.CommandLine
+	defer func() {
+		os.Args = savedArgs
+		flag.CommandLine = savedCommandLine
+	}()
+	flag.CommandLine = flag.NewFlagSet("xflag-test", flag.ContinueOnError)
+	flag.CommandLine.SetOutput(&strings.Builder{})
+	os.Args = []string{"xflag-test", "-bogus"}
+	ran := false
+	xflag.AddPostParseFunc(0, func() { ran = true })
+	c.HasError(xflag.Parse())
+	c.False(ran)
 }

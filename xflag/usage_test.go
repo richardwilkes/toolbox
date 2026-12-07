@@ -63,6 +63,45 @@ func TestSetUsageHidesNamedFlags(t *testing.T) {
 	}
 }
 
+func TestSetUsageAlignsDescriptionsByDisplayWidth(t *testing.T) {
+	c := check.New(t)
+	fs := flag.NewFlagSet("xflag-test", flag.ContinueOnError)
+	var buffer bytes.Buffer
+	fs.SetOutput(&buffer)
+	fs.String("input", "", "The `file` path")
+	fs.String("out", "", "The `出力出力` path")
+	fs.Bool("詳細", false, "Verbose")
+	xflag.SetUsage(fs, "", "")
+	fs.Usage()
+	out := buffer.String()
+	c.Contains(out, "\n  -input <file>   The file path\n")
+	c.Contains(out, "\n  -out <出力出力> The 出力出力 path\n")
+	c.Contains(out, "\n  -詳細           Verbose\n")
+}
+
+// listValue's String panics on its zero value, which the flag package's contract permits it to be called with.
+type listValue struct{ p *[]string }
+
+func (l listValue) String() string { return strings.Join(*l.p, ",") }
+
+func (l listValue) Set(s string) error {
+	*l.p = append(*l.p, s)
+	return nil
+}
+
+func TestSetUsageReportsZeroValueStringPanic(t *testing.T) {
+	c := check.New(t)
+	fs := flag.NewFlagSet("xflag-test", flag.ContinueOnError)
+	var buffer bytes.Buffer
+	fs.SetOutput(&buffer)
+	fs.Var(listValue{p: &[]string{}}, "list", "A list")
+	xflag.SetUsage(fs, "", "")
+	c.NotPanics(fs.Usage)
+	out := buffer.String()
+	c.Contains(out, "-list")
+	c.Contains(out, "panic calling String method on zero xflag_test.listValue for flag -list")
+}
+
 func TestSetUsageHiddenFlagsStillParse(t *testing.T) {
 	c := check.New(t)
 	fs := flag.NewFlagSet("xflag-test", flag.ContinueOnError)

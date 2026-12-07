@@ -35,7 +35,7 @@ func main() {
 	xos.License = "Mozilla Public License 2.0"
 	xflag.SetUsage(nil, i18n.Text("Generates a template for a localization file from source code."), "<path> [path...]")
 	outPath := flag.String("output", "language.i18n", "The output `path`")
-	xflag.Parse()
+	xos.ExitIfErr(xflag.Parse())
 	if *outPath == "" {
 		xos.ExitWithMsg(i18n.Text("The output file may not be an empty path."))
 	}
