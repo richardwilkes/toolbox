@@ -38,6 +38,41 @@ func TestAbsInt(t *testing.T) {
 	c.Equal(int8(math.MaxInt8), xmath.AbsInt(int8(math.MinInt8+1)))
 }
 
+func TestErfcinv(t *testing.T) {
+	c := check.New(t)
+	for _, tc := range []struct {
+		x    float32
+		want float64
+	}{
+		// For small x, 1-x must not be computed in float32, where it loses most or all of x.
+		{x: 2e-8, want: 3.968284137},
+		{x: 3e-8, want: 3.918387482},
+	} {
+		got := xmath.Erfcinv(tc.x)
+		c.True(math.Abs(float64(got)-tc.want) <= 1e-6, "Erfcinv(%v) = %v, want %v", tc.x, got, tc.want)
+	}
+}
+
+func TestEqualWithin(t *testing.T) {
+	c := check.New(t)
+	inf := float32(math.Inf(1))
+	nan := float32(math.NaN())
+	for _, tc := range []struct {
+		a, b, tolerance float32
+		want            bool
+	}{
+		{a: 1, b: 1.05, tolerance: 0.1, want: true},
+		{a: 1, b: 1.5, tolerance: 0.1, want: false},
+		{a: inf, b: inf, tolerance: 0, want: true},
+		{a: -inf, b: -inf, tolerance: 0, want: true},
+		{a: inf, b: -inf, tolerance: 1, want: false},
+		{a: nan, b: nan, tolerance: 1, want: false},
+	} {
+		c.Equal(tc.want, xmath.EqualWithin(tc.a, tc.b, tc.tolerance), "EqualWithin(%v, %v, %v)", tc.a, tc.b,
+			tc.tolerance)
+	}
+}
+
 func TestGCD(t *testing.T) {
 	c := check.New(t)
 	c.Equal(6, xmath.GCD(54, 24))

@@ -219,7 +219,7 @@ func Erfinv(x float32) float32 {
 //	Erfcinv(x) = NaN if x < 0 or x > 2
 //	Erfcinv(NaN) = NaN
 func Erfcinv(x float32) float32 {
-	return Erfinv(1 - x)
+	return float32(math.Erfcinv(float64(x)))
 }
 
 // Exp returns e**x, the base-e exponential of x.
@@ -666,6 +666,9 @@ func Yn(n int, x float32) float32 {
 
 // EqualWithin returns true if a and b are within the given tolerance of each other.
 func EqualWithin(a, b, tolerance float32) bool {
+	if a == b {
+		return tolerance >= 0 // a-b is NaN when a and b are the same infinity, so treat equal values as a 0 difference.
+	}
 	return Abs(a-b) <= tolerance
 }
 
