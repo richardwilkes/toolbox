@@ -41,4 +41,8 @@ func TestLoadSaveJSON(t *testing.T) {
 	var value4 data
 	c.NoError(xjson.LoadFS(os.DirFS(filepath.Dir(p)), "test2.json", &value4))
 	c.Equal(value, &value4)
+	p = filepath.Join(t.TempDir(), "trailing.json")
+	c.NoError(os.WriteFile(p, []byte("{\"Count\":1}\n<<<<<<< HEAD\n"), 0o600))
+	var value5 data
+	c.HasError(xjson.Load(p, &value5), "trailing data after the JSON value must be rejected")
 }

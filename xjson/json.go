@@ -10,7 +10,6 @@
 package xjson
 
 import (
-	"bufio"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -41,7 +40,11 @@ func LoadFS(fsys fs.FS, path string, data any) error {
 
 func load(r io.ReadCloser, path string, data any) error {
 	defer xio.CloseIgnoringErrors(r)
-	if err := json.NewDecoder(bufio.NewReader(r)).Decode(data); err != nil {
+	buffer, err := io.ReadAll(r)
+	if err != nil {
+		return errs.NewWithCause(path, err)
+	}
+	if err = json.Unmarshal(buffer, data); err != nil {
 		return errs.NewWithCause(path, err)
 	}
 	return nil
