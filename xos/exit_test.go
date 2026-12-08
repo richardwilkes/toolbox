@@ -10,11 +10,14 @@
 package xos_test
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -146,8 +149,13 @@ func TestSignalsExitWithConfiguredCode(t *testing.T) {
 		name     string
 		signal   syscall.Signal
 		code     int
+		terminal bool
 	}{
 		{name: "SIGINT", signal: syscall.SIGINT, exitCode: &xos.ExitCodeForSIGINT, code: 99},
+		{
+			name: "SIGINT with terminal stdout", signal: syscall.SIGINT, exitCode: &xos.ExitCodeForSIGINT, code: 99,
+			terminal: true,
+		},
 		{name: "SIGTERM", signal: syscall.SIGTERM, exitCode: &xos.ExitCodeForSIGTERM, code: 123},
 	}
 	if name := os.Getenv("SIGNAL_EXIT_TEST"); name != "" {
@@ -156,6 +164,7 @@ func TestSignalsExitWithConfiguredCode(t *testing.T) {
 			if tc.name == name {
 				*tc.exitCode = tc.code
 				xos.EnsureAtSignalHandlersAreInstalled()
+				fmt.Fprintln(os.Stderr, "ready") // Stdout is reserved for the backspace check
 				select {}
 			}
 		}
@@ -165,11 +174,37 @@ func TestSignalsExitWithConfiguredCode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=TestSignalsExitWithConfiguredCode")
 			cmd.Env = append(os.Environ(), "SIGNAL_EXIT_TEST="+tc.name)
+			var stdout strings.Builder
+			cmd.Stdout = &stdout
+			var slave *os.File
+			copied := make(chan struct{})
+			if tc.terminal {
+				var master *os.File
+				var err error
+				if master, slave, err = openPTY(); errors.Is(err, errors.ErrUnsupported) {
+					t.Skip("pseudo-terminals are not supported on this platform")
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				defer master.Close() //nolint:errcheck // Best effort
+				cmd.Stdout = slave
+				// macOS discards output left unread when the subprocess exits, so read it as it arrives.
+				go func() {
+					io.Copy(&stdout, master) //nolint:errcheck // Some platforms end with an I/O error rather than EOF
+					close(copied)
+				}()
+			}
 			c := check.New(t)
+			stderr, err := cmd.StderrPipe()
+			c.NoError(err)
 			c.NoError(cmd.Start())
-			time.Sleep(100 * time.Millisecond) // Give the command time to start
+			if tc.terminal {
+				c.NoError(slave.Close()) // Lets the read of master end once the subprocess exits
+			}
+			_, err = bufio.NewReader(stderr).ReadString('\n') // Signal handlers are installed
+			c.NoError(err)
 			c.NoError(cmd.Process.Signal(tc.signal))
-			err := cmd.Wait()
+			err = cmd.Wait()
 			c.HasError(err)
 			var exitError *exec.ExitError
 			hasExitErr := errors.As(err, &exitError)
@@ -177,6 +212,52 @@ func TestSignalsExitWithConfiguredCode(t *testing.T) {
 			if hasExitErr {
 				c.Equal(tc.code, exitError.ExitCode())
 			}
+			if tc.terminal {
+				<-copied
+			}
+			c.NotContains(stdout.String(), "\b", "backspaces written to stdout")
+		})
+	}
+}
+
+func TestRepeatedSignalTerminatesWhileExitFunctionHangs(t *testing.T) {
+	if runtime.GOOS == xos.WindowsOS {
+		t.Skip("This test requires permissions that aren't available by default on Windows")
+	}
+	cases := []struct {
+		name   string
+		signal syscall.Signal
+	}{
+		{name: "SIGINT", signal: syscall.SIGINT},
+		{name: "SIGTERM", signal: syscall.SIGTERM},
+	}
+	if os.Getenv("REPEATED_SIGNAL_TEST") != "" {
+		// This is the subprocess
+		xos.RunAtExit(func() {
+			fmt.Println("exiting")
+			select {}
+		})
+		fmt.Println("ready")
+		select {}
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=TestRepeatedSignalTerminatesWhileExitFunctionHangs")
+			cmd.Env = append(os.Environ(), "REPEATED_SIGNAL_TEST="+tc.name)
+			c := check.New(t)
+			stdout, err := cmd.StdoutPipe()
+			c.NoError(err)
+			c.NoError(cmd.Start())
+			killer := time.AfterFunc(10*time.Second, func() { cmd.Process.Kill() }) //nolint:errcheck // Best effort
+			r := bufio.NewReader(stdout)
+			_, err = r.ReadString('\n') // Signal handlers are installed
+			c.NoError(err)
+			c.NoError(cmd.Process.Signal(tc.signal))
+			_, err = r.ReadString('\n') // The exit function is running and will now hang
+			c.NoError(err)
+			c.NoError(cmd.Process.Signal(tc.signal))
+			c.HasError(cmd.Wait())
+			c.True(killer.Stop(), "process did not terminate on a repeated "+tc.name)
 		})
 	}
 }

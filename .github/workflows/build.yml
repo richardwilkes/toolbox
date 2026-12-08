@@ -23,10 +23,11 @@ jobs:
       fail-fast: false
       matrix:
         # The only platform-specific source in the module is Windows vs. everything else (e.g.
-        # xterm/terminal_windows.go) and nothing is architecture-specific, so one native runner per OS is enough to
-        # lint and test every code path. ubuntu-22.04-arm is the exception: geom, fixed and xmath do enough floating
-        # point that an amd64/arm64 pair on the same OS is worth having to catch any divergence between them. The
-        # cross-build job below keeps the remaining OS/architecture pairs compiling.
+        # xterm/terminal_windows.go), plus Linux, macOS and other variants of a test-only pty helper
+        # (xos/pty_*_test.go), and nothing is architecture-specific, so one native runner per OS is enough to lint and
+        # test every code path. ubuntu-22.04-arm is the exception: geom, fixed and xmath do enough floating point that
+        # an amd64/arm64 pair on the same OS is worth having to catch any divergence between them. The cross-build job
+        # below keeps the remaining OS/architecture pairs compiling.
         os: [ubuntu-22.04, ubuntu-22.04-arm, macos-26, windows-2022]
     defaults:
       run:

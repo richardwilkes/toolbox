@@ -26,9 +26,9 @@ var (
 	// ExitRecoveryHandler receives, as an error, any panic raised by an exit function run by Exit. If nil (the default),
 	// the panic is logged.
 	ExitRecoveryHandler func(err error)
-	// ExitCodeForSIGINT is the exit code used when the program is terminated by a SIGINT (Ctrl+C). Defaults to 1.
+	// ExitCodeForSIGINT is the exit code passed to Exit when SIGINT (Ctrl+C) arrives before any SIGTERM. Defaults to 1.
 	ExitCodeForSIGINT = 1
-	// ExitCodeForSIGTERM is the exit code used when the program is terminated by a SIGTERM. Defaults to 1.
+	// ExitCodeForSIGTERM is the exit code passed to Exit when SIGTERM arrives before any SIGINT. Defaults to 1.
 	ExitCodeForSIGTERM      = 1
 	exitLock                sync.Mutex
 	exitFuncs               []exitFunction
@@ -42,8 +42,10 @@ type exitFunction struct {
 	id int
 }
 
-// EnsureAtSignalHandlersAreInstalled installs the SIGINT and SIGTERM handlers if they are not already installed.
-// RunAtExit calls this automatically.
+// EnsureAtSignalHandlersAreInstalled installs the SIGINT and SIGTERM handlers if they are not already installed. The
+// first such signal removes these handlers and calls Exit with ExitCodeForSIGINT or ExitCodeForSIGTERM, so a repeated
+// signal normally gets the signal's default action, terminating the program immediately without running the remaining
+// exit functions. RunAtExit calls this automatically.
 func EnsureAtSignalHandlersAreInstalled() {
 	exitLock.Lock()
 	defer exitLock.Unlock()
@@ -52,8 +54,10 @@ func EnsureAtSignalHandlersAreInstalled() {
 		sigChan := make(chan os.Signal, 2)
 		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 		go func() {
-			if <-sigChan == syscall.SIGINT {
-				fmt.Print("\b\b") // Removes the unsightly ^C in the terminal
+			sig := <-sigChan
+			// Restore default handling so a repeated signal terminates the process if an exit function hangs.
+			signal.Stop(sigChan)
+			if sig == syscall.SIGINT {
 				Exit(ExitCodeForSIGINT)
 			}
 			Exit(ExitCodeForSIGTERM)
