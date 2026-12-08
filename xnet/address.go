@@ -20,6 +20,9 @@ import (
 	"github.com/richardwilkes/toolbox/v2/xio"
 )
 
+// maxResponseBytes bounds the body read from each site, as a valid response holds just an IP address.
+const maxResponseBytes = 1024
+
 var (
 	// These seem to prefer ipv4 responses, if possible
 	v4Sites = []string{
@@ -74,7 +77,7 @@ func externalIPAddress(ctx context.Context, timeout time.Duration, sites []strin
 				results <- nil
 				return
 			}
-			data, err := xhttp.RetrieveData(ctx, client, addr)
+			data, err := xhttp.RetrieveDataWithLimit(ctx, client, addr, maxResponseBytes)
 			if err != nil {
 				results <- nil
 				return
