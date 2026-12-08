@@ -92,6 +92,44 @@ func TestMoveFile(t *testing.T) {
 	c.NoError(os.WriteFile(srcFile, []byte("same content"), 0o644))
 	c.NoError(xos.MoveFile(srcFile, srcFile))
 	c.True(xos.FileExists(srcFile))
+
+	dstFile = filepath.Join(tmpDir, "missing", "parent", "dest.txt")
+	c.NoError(xos.MoveFile(srcFile, dstFile))
+	c.False(xos.FileExists(srcFile))
+	c.True(xos.FileExists(dstFile))
+
+	if runtime.GOOS != xos.WindowsOS && os.Geteuid() != 0 { // Root and Windows ignore the read-only directory
+		roDir := filepath.Join(tmpDir, "read-only")
+		c.NoError(os.Mkdir(roDir, 0o755))
+		srcFile = filepath.Join(roDir, "src.txt")
+		c.NoError(os.WriteFile(srcFile, []byte("content"), 0o644))
+		c.NoError(os.Chmod(roDir, 0o555))
+
+		// A rename that fails for a reason other than crossing devices is reported rather than retried as
+		// copy-then-remove, which would replace dst.
+		dstFile = filepath.Join(tmpDir, "from-read-only.txt")
+		c.NoError(os.WriteFile(dstFile, []byte("existing"), 0o644))
+		c.HasError(xos.MoveFile(srcFile, dstFile))
+		c.True(xos.FileExists(srcFile))
+		content, err = os.ReadFile(dstFile)
+		c.NoError(err)
+		c.Equal("existing", string(content))
+
+		// A source that can't be removed after a cross-device copy has its copy removed. Only exercised where /dev/shm
+		// or /tmp is on another filesystem; otherwise, the rename fails as above.
+		for _, dir := range []string{"/dev/shm", "/tmp"} {
+			otherDir, mkErr := os.MkdirTemp(dir, "xos-test-")
+			if mkErr != nil {
+				continue
+			}
+			t.Cleanup(func() { c.NoError(os.RemoveAll(otherDir)) })
+			dstFile = filepath.Join(otherDir, "from-read-only.txt")
+			c.HasError(xos.MoveFile(srcFile, dstFile), dir)
+			c.True(xos.FileExists(srcFile), dir)
+			c.False(xos.FileExists(dstFile), dir)
+		}
+		c.NoError(os.Chmod(roDir, 0o755))
+	}
 }
 
 func TestCopy(t *testing.T) {
@@ -107,6 +145,20 @@ func TestCopy(t *testing.T) {
 	c.NoError(err)
 	c.Equal(string(content), string(copiedContent))
 
+	// Copying a file onto itself, by its own path or through a link to it, leaves it intact.
+	sameFiles := []string{srcFile, filepath.Join(tmpDir, "src-hardlink.txt")}
+	c.NoError(os.Link(srcFile, sameFiles[1]))
+	if runtime.GOOS != xos.WindowsOS {
+		sameFiles = append(sameFiles, filepath.Join(tmpDir, "src-symlink.txt"))
+		c.NoError(os.Symlink(srcFile, sameFiles[2]))
+	}
+	for _, same := range sameFiles {
+		c.NoError(xos.Copy(srcFile, same))
+		copiedContent, err = os.ReadFile(srcFile)
+		c.NoError(err)
+		c.Equal(string(content), string(copiedContent), same)
+	}
+
 	srcDir := filepath.Join(tmpDir, "srcdir")
 	dstDir := filepath.Join(tmpDir, "dstdir")
 	c.NoError(os.MkdirAll(srcDir, 0o755))
@@ -115,6 +167,54 @@ func TestCopy(t *testing.T) {
 	copiedContent, err = os.ReadFile(filepath.Join(dstDir, "file.txt"))
 	c.NoError(err)
 	c.Equal(string(content), string(copiedContent))
+
+	// A ".." after a symlink in src or dst applies to where the symlink leads, as it does for the OS.
+	if runtime.GOOS != xos.WindowsOS {
+		realDir := filepath.Join(tmpDir, "real")
+		c.NoError(os.MkdirAll(filepath.Join(realDir, "deep"), 0o755))
+		c.NoError(xos.Copy(srcDir, filepath.Join(realDir, "in")))
+		deepLink := filepath.Join(tmpDir, "deep-link")
+		c.NoError(os.Symlink(filepath.Join(realDir, "deep"), deepLink))
+		c.NoError(xos.Copy(deepLink+"/../in", deepLink+"/../out"))
+		copiedContent, err = os.ReadFile(filepath.Join(realDir, "out", "file.txt"))
+		c.NoError(err)
+		c.Equal(string(content), string(copiedContent))
+		c.False(xos.IsDir(filepath.Join(tmpDir, "out")))
+	}
+
+	// Copying a directory into its own subtree, directly or through a symlink, fails without creating anything.
+	intoSelf := []string{filepath.Join(srcDir, "sub")}
+	if runtime.GOOS != xos.WindowsOS {
+		srcDirLink := filepath.Join(tmpDir, "srcdir-link")
+		c.NoError(os.Symlink(srcDir, srcDirLink))
+		c.NoError(os.Mkdir(filepath.Join(srcDir, "deep"), 0o755))
+		srcDeepLink := filepath.Join(tmpDir, "srcdir-deep-link")
+		c.NoError(os.Symlink(filepath.Join(srcDir, "deep"), srcDeepLink))
+		intoSelf = append(intoSelf, filepath.Join(srcDirLink, "sub"), srcDeepLink+"/../sub")
+	}
+	for _, dst := range intoSelf {
+		c.HasError(xos.Copy(srcDir, dst), dst)
+		c.False(xos.IsDir(filepath.Join(srcDir, "sub")), dst)
+	}
+
+	// A symlink nested in an existing destination is not copied through, as it may lead back into the source.
+	if runtime.GOOS != xos.WindowsOS {
+		c.NoError(os.MkdirAll(filepath.Join(srcDir, "x", "y"), 0o755))
+		c.NoError(os.WriteFile(filepath.Join(srcDir, "y.txt"), []byte("y"), 0o644))
+		for _, one := range []struct{ name, target string }{
+			{name: "x", target: filepath.Join("x", "y")},
+			{name: "file.txt", target: "y.txt"},
+		} {
+			linkedDst := filepath.Join(tmpDir, "linked-dst-"+one.name)
+			c.NoError(os.Mkdir(linkedDst, 0o755))
+			c.NoError(os.Symlink(filepath.Join(srcDir, one.target), filepath.Join(linkedDst, one.name)))
+			c.HasError(xos.Copy(srcDir, linkedDst), one.name)
+		}
+		c.False(xos.IsDir(filepath.Join(srcDir, "x", "y", "y")))
+		copiedContent, err = os.ReadFile(filepath.Join(srcDir, "y.txt"))
+		c.NoError(err)
+		c.Equal("y", string(copiedContent))
+	}
 
 	if runtime.GOOS != xos.WindowsOS { // Windows doesn't support symlinks without special permissions enabled first
 		srcLink := filepath.Join(tmpDir, "link.txt")
@@ -131,6 +231,10 @@ func TestCopy(t *testing.T) {
 
 	c.HasError(xos.Copy(filepath.Join(tmpDir, "nonexistent"), dstFile))
 
+	if runtime.GOOS != xos.WindowsOS { // Special files, such as devices and FIFOs, are rejected rather than read
+		c.HasError(xos.Copy(os.DevNull, filepath.Join(tmpDir, "devnull")))
+	}
+
 	srcFile = filepath.Join(tmpDir, "src-no-write.txt")
 	dstFile = filepath.Join(tmpDir, "dst-no-write.txt")
 	c.NoError(os.WriteFile(srcFile, content, 0o444))
@@ -144,8 +248,8 @@ func TestCopy(t *testing.T) {
 	c.Equal(fs.FileMode(0o444), fi.Mode())
 }
 
-// TestCopyWithMaskClearingOwnerWrite verifies that a mask which strips the owner's write bit does not abort a directory
-// copy partway. Before the fix, destination directories were created without owner write, so creating files inside them
+// TestCopyWithMaskClearingOwnerWrite verifies that a mask which strips the owner's write bit does not abort a copy
+// partway. Before the fix, destination directories were created without owner write, so creating files inside them
 // failed with a permission error.
 func TestCopyWithMaskClearingOwnerWrite(t *testing.T) {
 	if runtime.GOOS == xos.WindowsOS {
@@ -193,6 +297,22 @@ func TestCopyWithMaskClearingOwnerWrite(t *testing.T) {
 	fi, err = os.Stat(filepath.Join(dstDir, "file.txt"))
 	c.NoError(err)
 	c.Equal(fs.FileMode(0o444), fi.Mode().Perm())
+
+	// Missing parents of a file or symlink destination must also remain usable.
+	parentsDir := t.TempDir()
+	dstFile := filepath.Join(parentsDir, "out", "new", "file.txt")
+	c.NoError(xos.CopyWithMask(filepath.Join(srcDir, "file.txt"), dstFile, 0o577))
+	got, err = os.ReadFile(dstFile)
+	c.NoError(err)
+	c.Equal(string(content), string(got))
+	srcLink := filepath.Join(parentsDir, "link")
+	c.NoError(os.Symlink("file.txt", srcLink))
+	dstLink := filepath.Join(parentsDir, "out-link", "new", "link")
+	c.NoError(xos.CopyWithMask(srcLink, dstLink, 0o577))
+	var target string
+	target, err = os.Readlink(dstLink)
+	c.NoError(err)
+	c.Equal("file.txt", target)
 }
 
 // TestCopyRemovesDestinationOnError verifies that a failed file copy does not leave a partial, empty, or truncated
@@ -226,8 +346,8 @@ func TestCopyRemovesDestinationOnError(t *testing.T) {
 }
 
 // TestCopySymlinkReplacesDestinationAndCreatesParents verifies that copying a symlink overwrites an existing
-// destination, matching the overwrite behavior of the regular-file path and making tree copies containing symlinks
-// idempotent, and that it creates any missing parent directories of the destination.
+// destination other than one it resolves through, matching the overwrite behavior of the regular-file path and making
+// tree copies containing symlinks idempotent, and that it creates any missing parent directories of the destination.
 func TestCopySymlinkReplacesDestinationAndCreatesParents(t *testing.T) {
 	if runtime.GOOS == xos.WindowsOS {
 		t.Skip("symlinks not supported without special permissions on Windows")
@@ -264,4 +384,39 @@ func TestCopySymlinkReplacesDestinationAndCreatesParents(t *testing.T) {
 	got, err = os.Readlink(dstNested)
 	c.NoError(err)
 	c.Equal(target, got)
+
+	// Destination is the symlink itself.
+	c.NoError(xos.Copy(srcLink, srcLink))
+	got, err = os.Readlink(srcLink)
+	c.NoError(err)
+	c.Equal(target, got)
+
+	// Destination is the symlink's own target, which would be lost if replaced.
+	c.HasError(xos.Copy(srcLink, target))
+	var content []byte
+	content, err = os.ReadFile(target)
+	c.NoError(err)
+	c.Equal("content", string(content))
+
+	// Destination is a symlink the source resolves through, in its chain or as a directory on the way, which would be
+	// replaced by a link through itself.
+	c.NoError(os.Symlink("target.txt", filepath.Join(tmpDir, "chain2")))
+	c.NoError(os.Symlink("chain2", filepath.Join(tmpDir, "chain1")))
+	c.NoError(os.Mkdir(filepath.Join(tmpDir, "real"), 0o755))
+	c.NoError(os.WriteFile(filepath.Join(tmpDir, "real", "a.txt"), []byte("a"), 0o644))
+	c.NoError(os.Symlink("real", filepath.Join(tmpDir, "dir-link")))
+	c.NoError(os.Symlink(filepath.Join("dir-link", "a.txt"), filepath.Join(tmpDir, "via-dir-link")))
+	c.NoError(os.Mkdir(filepath.Join(tmpDir, "real", "deep"), 0o755))
+	c.NoError(os.Symlink(filepath.Join("real", "deep"), filepath.Join(tmpDir, "deep-link")))
+	c.NoError(os.Symlink(filepath.Join("..", "chain2"), filepath.Join(tmpDir, "real", "up-link")))
+	for _, one := range []struct{ src, dst, dstTarget string }{
+		{src: "chain1", dst: "chain2", dstTarget: "target.txt"},
+		{src: "via-dir-link", dst: "dir-link", dstTarget: "real"},
+		{src: "deep-link/../up-link", dst: "chain2", dstTarget: "target.txt"}, // ".." leads from real/deep to real
+	} {
+		c.HasError(xos.Copy(tmpDir+"/"+one.src, filepath.Join(tmpDir, one.dst)), one.src)
+		got, err = os.Readlink(filepath.Join(tmpDir, one.dst))
+		c.NoError(err, one.src)
+		c.Equal(one.dstTarget, got, one.src)
+	}
 }
