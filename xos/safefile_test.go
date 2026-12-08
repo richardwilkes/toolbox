@@ -13,6 +13,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -64,7 +65,8 @@ func TestCreateSafeFile_CommitExisting(t *testing.T) {
 
 func TestWriteSafeFile_Success(t *testing.T) {
 	c := check.New(t)
-	filename := filepath.Join(c.TempDir(), "writesafe.txt")
+	dir := c.TempDir()
+	filename := filepath.Join(dir, "writesafe.txt")
 	testData := "test data for WriteSafeFile"
 	err := xos.WriteSafeFile(filename, func(w io.Writer) error {
 		_, writeErr := w.Write([]byte(testData))
@@ -74,6 +76,14 @@ func TestWriteSafeFile_Success(t *testing.T) {
 	data, err := os.ReadFile(filename)
 	c.NoError(err)
 	c.Equal(testData, string(data))
+	ref, err := os.Create(filepath.Join(dir, "reference.txt"))
+	c.NoError(err)
+	c.NoError(ref.Close())
+	refInfo, err := os.Stat(ref.Name())
+	c.NoError(err)
+	fi, err := os.Stat(filename)
+	c.NoError(err)
+	c.Equal(refInfo.Mode().Perm(), fi.Mode().Perm(), "a new file must get the mode os.Create gives it")
 	c.NoError(os.Remove(filename))
 }
 
@@ -91,7 +101,7 @@ func TestWriteSafeFile_WriterError(t *testing.T) {
 }
 
 // TestSafeFilePreservesExistingMode verifies that committing a SafeFile over an existing file preserves that file's
-// permission bits rather than dropping them to the 0600 of the temporary file os.CreateTemp creates.
+// permission bits rather than leaving them at the 0600 the temporary file is created with to keep the data private.
 func TestSafeFilePreservesExistingMode(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX permission bits are not meaningful on Windows")
@@ -101,11 +111,15 @@ func TestSafeFilePreservesExistingMode(t *testing.T) {
 		filename := filepath.Join(c.TempDir(), "modes.txt")
 		c.NoError(os.WriteFile(filename, []byte("original"), 0o600))
 		c.NoError(os.Chmod(filename, mode)) // Force the exact mode regardless of the process umask.
-		c.NoError(xos.WriteSafeFile(filename, func(w io.Writer) error {
-			_, writeErr := io.WriteString(w, "replacement")
-			return writeErr
-		}))
-		fi, err := os.Stat(filename)
+		f, err := xos.CreateSafeFile(filename)
+		c.NoError(err)
+		fi, err := f.Stat()
+		c.NoError(err)
+		c.Equal(os.FileMode(0o600), fi.Mode().Perm(), "data must stay private until Commit applies the existing mode")
+		_, err = f.WriteString("replacement")
+		c.NoError(err)
+		c.NoError(f.Commit())
+		fi, err = os.Stat(filename)
 		c.NoError(err)
 		c.Equal(mode, fi.Mode().Perm(), "permission bits must be preserved across a safe overwrite")
 		data, err := os.ReadFile(filename)
@@ -114,10 +128,168 @@ func TestSafeFilePreservesExistingMode(t *testing.T) {
 	}
 }
 
+func TestWriteSafeFileWithModeSetsNewFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits are not meaningful on Windows")
+	}
+	c := check.New(t)
+	for _, mode := range []os.FileMode{0o600, 0o640, 0o664} {
+		dir := c.TempDir()
+		filename := filepath.Join(dir, "new.txt")
+		c.NoError(xos.WriteSafeFileWithMode(filename, mode, func(w io.Writer) error {
+			_, writeErr := io.WriteString(w, "data")
+			return writeErr
+		}))
+		// The reference file shows what the mode becomes under the process umask.
+		ref, err := os.OpenFile(filepath.Join(dir, "reference.txt"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+		c.NoError(err)
+		c.NoError(ref.Close())
+		refInfo, err := os.Stat(ref.Name())
+		c.NoError(err)
+		fi, err := os.Stat(filename)
+		c.NoError(err)
+		c.Equal(refInfo.Mode().Perm(), fi.Mode().Perm(), "a new file must get the requested mode")
+	}
+}
+
+func TestSafeFileCommitFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("relies on fsync failing for a pipe")
+	}
+	c := check.New(t)
+	c.Chdir(c.TempDir())
+	f, err := xos.CreateSafeFile("new.txt")
+	c.NoError(err)
+	temp := f.File
+	r, w, err := os.Pipe()
+	c.NoError(err)
+	f.File = w // Makes Commit's Sync fail.
+	c.HasError(f.Commit())
+	c.True(errors.Is(w.Close(), os.ErrClosed), "a failed Commit must close the file")
+	c.HasError(f.Commit(), "a retry of a failed Commit must not report success")
+	c.NoError(r.Close())
+	c.NoError(temp.Close())
+}
+
+// TestWriteSafeFileResolvesPathAsOSDoes verifies that WriteSafeFile writes the file os.WriteFile would, failing where
+// it fails, and leaves any symlinks on the way in place. Each expectation is also checked against os.WriteFile in an
+// identical layout, so it holds for the OS the test runs on rather than for an assumption about it.
+func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
+	c := check.New(t)
+	writers := []struct {
+		write func(path string) error
+		name  string
+	}{
+		{
+			name: "xos.WriteSafeFile",
+			write: func(path string) error {
+				return xos.WriteSafeFile(path, func(w io.Writer) error {
+					_, writeErr := io.WriteString(w, "replacement")
+					return writeErr
+				})
+			},
+		},
+		{
+			name:  "os.WriteFile",
+			write: func(path string) error { return os.WriteFile(path, []byte("replacement"), 0o644) },
+		},
+	}
+	for _, tc := range []struct {
+		name    string
+		links   map[string]string // Symlinks to create, mapped to their targets.
+		fifo    string            // A FIFO to create, if not "".
+		write   string
+		want    string // The file that must receive the data, or "" if the write must fail.
+		windows string // If not "", want on Windows, which removes ".." elements from a symlink's target lexically.
+		posix   bool   // Windows removes ".." elements lexically.
+	}{
+		{name: "existing", links: map[string]string{"link.txt": "sub/real.txt"}, write: "link.txt", want: "sub/real.txt"},
+		{name: "dangling", links: map[string]string{"link.txt": "sub/new.txt"}, write: "link.txt", want: "sub/new.txt"},
+		{
+			name:  "dotdot after dir link",
+			links: map[string]string{"link": "sub/inner"},
+			write: "link/../new.txt",
+			want:  "sub/new.txt",
+			posix: true,
+		},
+		{name: "loop", links: map[string]string{"link.txt": "link.txt"}, write: "link.txt"},
+		{name: "dotdot after missing dir", write: "missing/../new.txt", posix: true},
+		{name: "dotdot after file", write: "sub/real.txt/../new.txt", posix: true},
+		{name: "dotdot after fifo", fifo: "sub/fifo", write: "sub/fifo/../new.txt", posix: true},
+		{
+			name:    "dotdot after dir link in link target",
+			links:   map[string]string{"link.txt": "inner-link/../new.txt", "inner-link": "sub/inner"},
+			write:   "link.txt",
+			want:    "sub/new.txt",
+			windows: "new.txt",
+		},
+		{
+			name:    "dotdot after missing dir in link target",
+			links:   map[string]string{"link.txt": "missing/../new.txt"},
+			write:   "link.txt",
+			windows: "new.txt",
+		},
+		{
+			name:    "dotdot after file in link target",
+			links:   map[string]string{"link.txt": "sub/real.txt/../new.txt"},
+			write:   "link.txt",
+			windows: "sub/new.txt",
+		},
+	} {
+		if tc.posix && runtime.GOOS == "windows" {
+			continue
+		}
+		want := tc.want
+		if tc.windows != "" && runtime.GOOS == "windows" {
+			want = tc.windows
+		}
+		for _, writer := range writers {
+			name := tc.name + " with " + writer.name
+			dir := c.TempDir()
+			// Built without filepath.Join, which would remove ".." elements.
+			path := func(rel string) string { return dir + string(filepath.Separator) + filepath.FromSlash(rel) }
+			c.NoError(os.MkdirAll(path("sub/inner"), 0o755))
+			c.NoError(os.WriteFile(path("sub/real.txt"), []byte("original"), 0o644))
+			if tc.fifo != "" {
+				c.NoError(exec.Command("mkfifo", path(tc.fifo)).Run(), name)
+			}
+			for link, target := range tc.links {
+				symlinkOrSkip(t, filepath.FromSlash(target), path(link))
+				got, readErr := os.Readlink(path(link))
+				c.NoError(readErr, name)
+				c.Equal(filepath.FromSlash(target), got, "%s: the target %s was created with", name, link)
+			}
+			err := writer.write(path(tc.write))
+			if want == "" {
+				c.HasError(err, name)
+			} else {
+				c.NoError(err, name)
+				data, readErr := os.ReadFile(path(want))
+				c.NoError(readErr, name)
+				c.Equal("replacement", string(data), name)
+			}
+			for link := range tc.links {
+				fi, lstatErr := os.Lstat(path(link))
+				c.NoError(lstatErr, name)
+				c.True(lstatErr == nil && fi.Mode()&os.ModeSymlink != 0, "%s: the symlink %s must be left in place", name,
+					link)
+			}
+		}
+	}
+}
+
 func TestWriteSafeFile_InvalidFilename(t *testing.T) {
 	c := check.New(t)
-	err := xos.WriteSafeFile("", func(_ io.Writer) error {
-		return nil
-	})
-	c.HasError(err)
+	dir := c.TempDir()
+	c.Chdir(dir)
+	sep := string(filepath.Separator)
+	for _, name := range []string{"", ".", "..", "newdir" + sep, "newdir" + sep + "."} {
+		err := xos.WriteSafeFile(name, func(_ io.Writer) error {
+			return nil
+		})
+		c.True(errors.Is(err, os.ErrInvalid), "%q: expected os.ErrInvalid, got %v", name, err)
+	}
+	entries, err := os.ReadDir(dir)
+	c.NoError(err)
+	c.Equal(0, len(entries), "no file may be created for an invalid name")
 }

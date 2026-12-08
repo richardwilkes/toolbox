@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -123,7 +124,7 @@ func CopyWithMask(src, dst string, mask fs.FileMode) error {
 // isBeneath reports whether path, as walkPath resolves it, lies strictly beneath the directory dirInfo describes,
 // comparing directories by identity rather than by name.
 func isBeneath(path string, dirInfo fs.FileInfo) (bool, error) {
-	p, err := walkPath(path, nil)
+	p, err := walkPath(path, true, nil)
 	if err != nil {
 		return false, err
 	}
@@ -272,7 +273,7 @@ func linkCopy(src, dst string, mask fs.FileMode) error {
 // or as the file path ends at.
 func resolvesThrough(path string, info fs.FileInfo) bool {
 	found := false
-	_, err := walkPath(path, func(fi fs.FileInfo) bool {
+	_, err := walkPath(path, false, func(fi fs.FileInfo) bool {
 		found = fi != nil && os.SameFile(fi, info)
 		return fi == nil || found
 	})
@@ -280,10 +281,13 @@ func resolvesThrough(path string, info fs.FileInfo) bool {
 }
 
 // walkPath follows path as the OS does, resolving its symlinks and applying each ".." to the directory reached so far
-// rather than lexically, which differ when a symlink precedes it. Anything not found is taken to be a directory still
-// to be created. visit, if not nil, is called with what is found at each step, symlinks included, or nil if nothing is,
-// and stops the walk by returning true. Otherwise, the absolute, symlink-free path that path leads to is returned.
-func walkPath(path string, visit func(fs.FileInfo) bool) (string, error) {
+// rather than lexically, which differ when a symlink precedes it. Windows, though, removes ".." elements lexically,
+// from path and from each symlink's target, before following any symlink in them. If mkdirs is true, anything not
+// found is taken to be a directory still to be created; otherwise, the walk fails, as the OS would, when more of the
+// path follows anything not found or known not to be a directory. visit, if not nil, is called with what is found at
+// each step, symlinks included, or nil if nothing is, and stops the walk by returning true. Otherwise, the absolute,
+// symlink-free path that path leads to is returned.
+func walkPath(path string, mkdirs bool, visit func(fs.FileInfo) bool) (string, error) {
 	abs, err := absPath(path)
 	if err != nil {
 		return "", errs.Wrap(err)
@@ -310,6 +314,13 @@ func walkPath(path string, visit func(fs.FileInfo) bool) (string, error) {
 			return p, nil
 		}
 		if fi == nil || fi.Mode()&os.ModeSymlink == 0 {
+			// Lstat reports a Windows junction as irregular rather than as a directory.
+			if !mkdirs && rest != "" && (fi == nil || (!fi.IsDir() && fi.Mode()&os.ModeIrregular == 0)) {
+				if lstatErr == nil {
+					lstatErr = &fs.PathError{Op: "lstat", Path: p + sep + rest, Err: syscall.ENOTDIR}
+				}
+				return "", errs.Wrap(lstatErr)
+			}
 			done = p
 			continue
 		}
@@ -320,6 +331,9 @@ func walkPath(path string, visit func(fs.FileInfo) bool) (string, error) {
 		var target string
 		if target, err = os.Readlink(p); err != nil {
 			return "", errs.Wrap(err)
+		}
+		if runtime.GOOS == WindowsOS {
+			target = filepath.Clean(target)
 		}
 		// A target rooted without a volume, as Windows allows, stays on the volume reached so far.
 		if v := filepath.VolumeName(target); v != "" || (target != "" && os.IsPathSeparator(target[0])) {

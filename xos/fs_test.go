@@ -378,6 +378,16 @@ func TestCopySymlinkReplacesDestinationAndCreatesParents(t *testing.T) {
 	c.NoError(err)
 	c.Equal(target, got)
 
+	// Destination is a file the source only appears to lead to, as the OS fails at the regular file before the "..".
+	behindFile := filepath.Join(tmpDir, "behind-file")
+	c.NoError(os.WriteFile(behindFile, []byte("existing"), 0o644))
+	brokenLink := filepath.Join(tmpDir, "broken-link")
+	c.NoError(os.Symlink("target.txt/../behind-file", brokenLink))
+	c.NoError(xos.Copy(brokenLink, behindFile))
+	got, err = os.Readlink(behindFile)
+	c.NoError(err)
+	c.Equal("target.txt/../behind-file", got)
+
 	// Destination's parent directories do not exist yet.
 	dstNested := filepath.Join(tmpDir, "sub", "nested", "dst-link")
 	c.NoError(xos.Copy(srcLink, dstNested))
@@ -418,5 +428,54 @@ func TestCopySymlinkReplacesDestinationAndCreatesParents(t *testing.T) {
 		got, err = os.Readlink(filepath.Join(tmpDir, one.dst))
 		c.NoError(err, one.src)
 		c.Equal(one.dstTarget, got, one.src)
+	}
+}
+
+// TestCopySymlinkResolvesTargetAsOSDoes verifies that copying a symlink onto an existing file fails, leaving the file
+// intact, if the OS resolves the symlink to that file, and otherwise replaces the file with a copy of the symlink.
+func TestCopySymlinkResolvesTargetAsOSDoes(t *testing.T) {
+	c := check.New(t)
+	// Only Windows, which removes ".." elements from a symlink's target lexically, resolves these to dst.txt.
+	through := runtime.GOOS == xos.WindowsOS
+	for _, target := range []string{"missing/../dst.txt", "dir-link/../dst.txt"} {
+		dir := c.TempDir()
+		dst := filepath.Join(dir, "dst.txt")
+		link := filepath.Join(dir, "link")
+		c.NoError(os.MkdirAll(filepath.Join(dir, "sub", "inner"), 0o755))
+		c.NoError(os.WriteFile(dst, []byte("original"), 0o644))
+		symlinkOrSkip(t, filepath.Join("sub", "inner"), filepath.Join(dir, "dir-link"))
+		c.NoError(os.Symlink(filepath.FromSlash(target), link), target)
+		linkTarget, err := os.Readlink(link)
+		c.NoError(err, target)
+		c.Equal(filepath.FromSlash(target), linkTarget, "%s: the target link was created with", target)
+		linkInfo, linkErr := os.Stat(link)
+		dstInfo, err := os.Stat(dst)
+		c.NoError(err, target)
+		c.Equal(through, linkErr == nil && os.SameFile(linkInfo, dstInfo), "%s: whether the OS resolves link to dst.txt",
+			target)
+		err = xos.Copy(link, dst)
+		if through {
+			c.HasError(err, target)
+			data, readErr := os.ReadFile(dst)
+			c.NoError(readErr, target)
+			c.Equal("original", string(data), target)
+		} else {
+			c.NoError(err, target)
+			got, readErr := os.Readlink(dst)
+			c.NoError(readErr, target)
+			c.Equal(filepath.FromSlash(target), got, target)
+		}
+	}
+}
+
+// symlinkOrSkip creates a symlink or, if it cannot, skips the test. On Windows it fails the test instead, so that CI
+// cannot pass there without having run it.
+func symlinkOrSkip(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == xos.WindowsOS {
+			t.Fatal("symlinks could not be created:", err)
+		}
+		t.Skip("symlinks unavailable:", err)
 	}
 }

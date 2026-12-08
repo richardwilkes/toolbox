@@ -48,9 +48,16 @@ func load(r io.ReadCloser, path string, data any) error {
 	return nil
 }
 
-// Save encodes 'data' as YAML to 'path' via xos.WriteSafeFile, so a failure does not overwrite an existing file.
+// Save is SaveWithMode with a mode of 0666, the mode os.Create uses.
 func Save(path string, data any) error {
-	if err := xos.WriteSafeFile(path, func(w io.Writer) error {
+	return SaveWithMode(path, data, 0o666)
+}
+
+// SaveWithMode encodes 'data' as YAML to 'path' via xos.WriteSafeFileWithMode, so a failure does not overwrite an
+// existing file. If the file does not exist, it is created with 'mode' (before umask); an existing file keeps the mode
+// it has.
+func SaveWithMode(path string, data any, mode fs.FileMode) error {
+	if err := xos.WriteSafeFileWithMode(path, mode, func(w io.Writer) error {
 		encoder := yaml.NewEncoder(w)
 		encoder.SetIndent(2)
 		if err := encoder.Encode(data); err != nil {

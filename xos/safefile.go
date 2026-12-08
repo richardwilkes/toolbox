@@ -11,6 +11,7 @@ package xos
 
 import (
 	"bufio"
+	"crypto/rand"
 	"errors"
 	"io"
 	"os"
@@ -25,15 +26,23 @@ import (
 // file is left untouched.
 type SafeFile struct {
 	*os.File
+	commitErr error
 	name      string
+	target    string
 	committed bool
 	closed    bool
 }
 
-// WriteSafeFile creates a SafeFile, calls 'writer' to write data into it, then commits it.
-func WriteSafeFile(filename string, writer func(io.Writer) error) (err error) {
+// WriteSafeFile is WriteSafeFileWithMode with a mode of 0666, the mode os.Create uses.
+func WriteSafeFile(filename string, writer func(io.Writer) error) error {
+	return WriteSafeFileWithMode(filename, 0o666, writer)
+}
+
+// WriteSafeFileWithMode creates a SafeFile via CreateSafeFileWithMode, calls 'writer' to write data into it, then
+// commits it.
+func WriteSafeFileWithMode(filename string, mode os.FileMode, writer func(io.Writer) error) (err error) {
 	var f *SafeFile
-	if f, err = CreateSafeFile(filename); err != nil {
+	if f, err = CreateSafeFileWithMode(filename, mode); err != nil {
 		return err
 	}
 	w := bufio.NewWriterSize(f, 1<<16)
@@ -54,50 +63,76 @@ func WriteSafeFile(filename string, writer func(io.Writer) error) (err error) {
 	return nil
 }
 
-// CreateSafeFile creates a temporary file in the same directory as filename, which Commit will rename to filename.
+// CreateSafeFile is CreateSafeFileWithMode with a mode of 0666, the mode os.Create uses.
 func CreateSafeFile(filename string) (*SafeFile, error) {
-	filename = filepath.Clean(filename)
-	if filename == "" || filename[len(filename)-1] == filepath.Separator {
+	return CreateSafeFileWithMode(filename, 0o666)
+}
+
+// CreateSafeFileWithMode creates a temporary file in the same directory as filename, which Commit will rename to
+// filename. If filename is a symbolic link, the file it points to is used in its place, so the link itself is preserved;
+// an error is returned if the links form a loop. If the file does not exist, it is created with the given mode (before
+// umask); an existing file keeps the mode it has. Returns os.ErrInvalid if filename is empty, ends in a path separator,
+// or has "." or ".." as its final element.
+func CreateSafeFileWithMode(filename string, mode os.FileMode) (*SafeFile, error) {
+	if filename == "" || os.IsPathSeparator(filename[len(filename)-1]) {
 		return nil, os.ErrInvalid
 	}
-	f, err := os.CreateTemp(filepath.Dir(filename), "safe")
+	if base := filepath.Base(filename); base == "." || base == ".." {
+		return nil, os.ErrInvalid
+	}
+	// Unlike filepath.Clean and filepath.EvalSymlinks, walkPath applies ".." elements after symlinks as the OS does and
+	// resolves a dangling symlink to the file it would create.
+	target, err := walkPath(filename, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	// A new file gets the requested mode. Commit copies an existing file's mode, so until then the data is kept
+	// private.
+	perm := os.FileMode(0o600)
+	if _, err = os.Lstat(target); errors.Is(err, os.ErrNotExist) {
+		perm = mode
+	}
+	f, err := os.OpenFile(filepath.Join(filepath.Dir(target), "safe"+rand.Text()), os.O_RDWR|os.O_CREATE|os.O_EXCL,
+		perm)
 	if err != nil {
 		return nil, err
 	}
 	return &SafeFile{
-		File: f,
-		name: filename,
+		File:   f,
+		name:   filename,
+		target: target,
 	}, nil
 }
 
-// OriginalName returns the original filename passed into CreateSafeFile().
+// OriginalName returns the original filename passed into CreateSafeFile() or CreateSafeFileWithMode().
 func (f *SafeFile) OriginalName() string {
 	return f.name
 }
 
-// Commit renames the temporary file over the original file. It does nothing if already called, and returns
-// os.ErrInvalid if Close was called first. Close may still be called afterward, but does nothing.
-func (f *SafeFile) Commit() error {
+// Commit renames the temporary file over the original file. If already called, it does nothing but return that call's
+// result again; it returns os.ErrInvalid if Close was called first. Close may still be called afterward, but does
+// nothing.
+func (f *SafeFile) Commit() (err error) {
 	if f.committed {
-		return nil
+		return f.commitErr
 	}
 	if f.closed {
 		return os.ErrInvalid
 	}
 	f.committed = true
 	f.closed = true
-	var err error
 	name := f.Name()
 	defer func() {
 		if err != nil {
+			f.commitErr = err
+			_ = f.File.Close()  //nolint:errcheck // may already be closed; no need to report this error, too
 			_ = os.Remove(name) //nolint:errcheck // no need to report this error, too
 		}
 	}()
-	// Preserve an existing file's permission bits: os.CreateTemp used mode 0600, so the rename would otherwise strip
-	// access (e.g. group/other read) the original had. This is best-effort, since some filesystems (e.g. certain SMB/CIFS
-	// mounts) don't support chmod.
+	// Preserve an existing file's permission bits, which the temporary file was not created with. This is best-effort,
+	// since some filesystems (e.g. certain SMB/CIFS mounts) don't support chmod.
 	var fi os.FileInfo
-	if fi, err = os.Stat(f.name); err == nil {
+	if fi, err = os.Stat(f.target); err == nil {
 		if err = f.Chmod(fi.Mode().Perm()); err != nil && !errors.Is(err, syscall.ENOTSUP) &&
 			!errors.Is(err, syscall.EOPNOTSUPP) {
 			return errs.Wrap(err)
@@ -110,7 +145,7 @@ func (f *SafeFile) Commit() error {
 	if err = f.File.Close(); err != nil {
 		return errs.Wrap(err)
 	}
-	if err = os.Rename(name, f.name); err != nil {
+	if err = os.Rename(name, f.target); err != nil {
 		return errs.Wrap(err)
 	}
 	return nil

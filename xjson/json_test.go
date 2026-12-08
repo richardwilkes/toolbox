@@ -12,6 +12,7 @@ package xjson_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/richardwilkes/toolbox/v2/check"
@@ -45,4 +46,16 @@ func TestLoadSaveJSON(t *testing.T) {
 	c.NoError(os.WriteFile(p, []byte("{\"Count\":1}\n<<<<<<< HEAD\n"), 0o600))
 	var value5 data
 	c.HasError(xjson.Load(p, &value5), "trailing data after the JSON value must be rejected")
+}
+
+func TestSaveWithModeSetsNewFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits are not meaningful on Windows")
+	}
+	c := check.New(t)
+	p := filepath.Join(t.TempDir(), "private.json")
+	c.NoError(xjson.SaveWithMode(p, map[string]int{"a": 1}, false, 0o600))
+	fi, err := os.Stat(p)
+	c.NoError(err)
+	c.Equal(os.FileMode(0o600), fi.Mode().Perm())
 }

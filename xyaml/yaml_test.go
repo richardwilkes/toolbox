@@ -12,6 +12,7 @@ package xyaml_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/richardwilkes/toolbox/v2/check"
@@ -36,4 +37,16 @@ func TestLoadSaveYAML(t *testing.T) {
 	var value3 data
 	c.NoError(xyaml.LoadFS(os.DirFS(filepath.Dir(p)), "test1.yaml", &value3))
 	c.Equal(value, &value3)
+}
+
+func TestSaveWithModeSetsNewFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits are not meaningful on Windows")
+	}
+	c := check.New(t)
+	p := filepath.Join(t.TempDir(), "private.yaml")
+	c.NoError(xyaml.SaveWithMode(p, map[string]int{"a": 1}, 0o600))
+	fi, err := os.Stat(p)
+	c.NoError(err)
+	c.Equal(os.FileMode(0o600), fi.Mode().Perm())
 }
