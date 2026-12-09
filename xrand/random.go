@@ -13,7 +13,6 @@ package xrand
 import (
 	"crypto/rand"
 	"math/bits"
-	mrnd "math/rand/v2"
 )
 
 var cryptoRandInstance = &cryptoRand{}
@@ -43,9 +42,7 @@ func (r *cryptoRand) Intn(n int) int {
 	mask := (uint64(1) << uint(bitLen)) - 1
 	var buffer [8]byte
 	for {
-		if _, err := rand.Read(buffer[:byteLen]); err != nil {
-			return mrnd.IntN(n) //nolint:gosec // Yes, it is ok to use a weak prng here
-		}
+		rand.Read(buffer[:byteLen])
 		var v uint64
 		for i := range byteLen {
 			v |= uint64(buffer[i]) << uint(i*8)

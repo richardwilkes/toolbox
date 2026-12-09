@@ -42,9 +42,7 @@ func NewTID(kind byte) (TID, error) {
 		return "", errs.Newf("invalid kind %q", kind)
 	}
 	var buffer [12]byte
-	if _, err := rand.Read(buffer[:]); err != nil {
-		return "", errs.Wrap(err)
-	}
+	rand.Read(buffer[:])
 	return TID(fmt.Sprintf("%c%s", kind, base64.RawURLEncoding.EncodeToString(buffer[:]))), nil
 }
 
