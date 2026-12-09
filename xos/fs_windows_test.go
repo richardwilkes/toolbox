@@ -11,10 +11,15 @@ package xos_test
 
 import (
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unsafe"
 
+	"github.com/richardwilkes/toolbox/v2/check"
+	"github.com/richardwilkes/toolbox/v2/xos"
 	"golang.org/x/sys/windows"
 )
 
@@ -171,8 +176,8 @@ func denyCreating(t *testing.T, dir string) {
 	setDACL(t, dir, "D:P(D;;0x6;;;WD)(A;OICI;FA;;;WD)")
 }
 
-// setDACL replaces the DACL of path with the one in sddl, a security descriptor string, keeping it from inheriting any
-// ACEs.
+// setDACL replaces the DACL of path with the one in sddl, a security descriptor string, which inherits ACEs from the
+// directory holding path unless sddl protects it, with "P".
 func setDACL(t *testing.T, path, sddl string) {
 	t.Helper()
 	sd, err := windows.SecurityDescriptorFromString(sddl)
@@ -183,10 +188,240 @@ func setDACL(t *testing.T, path, sddl string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const info = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+	control, _, err := sd.Control()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info windows.SECURITY_INFORMATION = windows.DACL_SECURITY_INFORMATION |
+		windows.UNPROTECTED_DACL_SECURITY_INFORMATION
+	if control&windows.SE_DACL_PROTECTED != 0 {
+		info = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+	}
 	if err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, info, nil, nil, dacl, nil); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestSafeFilePreservesExistingWindowsMetadata verifies that committing a SafeFile over an existing file keeps what
+// describes that file on Windows besides its mode: its DACL as it is, whether protected or with ACEs inherited from its
+// directory or from one it was moved from, its hidden and system attributes, its encryption or compression, and its
+// other streams; that while written, the temporary file is encrypted or compressed as the file is, and readable by no
+// one else; and that a commit that the DACL keeps from replacing the file leaves the file as it was and nothing else
+// behind.
+func TestSafeFilePreservesExistingWindowsMetadata(t *testing.T) {
+	const attrs = windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SYSTEM
+	user, userErr := windows.GetCurrentProcessToken().GetTokenUser()
+	if userErr != nil {
+		t.Fatal(userErr)
+	}
+	me := user.User.Sid.String()
+	for _, tc := range []struct {
+		name  string
+		dir   string // If not "", the DACL given the directory, before the file is put in it.
+		from  string // If not "", the DACL of another directory, which the file is created in and moved from.
+		file  string // If not "", the DACL given the file.
+		attr  uint32 // FILE_ATTRIBUTE_ENCRYPTED or FILE_ATTRIBUTE_COMPRESSED, if the file is to be either.
+		fails bool   // Whether the commit fails, as the file can't be replaced.
+	}{
+		{name: "protected", file: "D:P(A;;FA;;;WD)"},
+		{name: "explicit and inherited", file: "D:(A;;FR;;;AN)"},
+		{name: "inherited from another directory", dir: "D:P(A;OICI;FA;;;WD)", from: "D:P(A;OICI;FA;;;{me})"},
+		{name: "encrypted", attr: windows.FILE_ATTRIBUTE_ENCRYPTED},
+		{name: "compressed", attr: windows.FILE_ATTRIBUTE_COMPRESSED},
+		{
+			// 0x1201bf is all but DELETE, WRITE_DAC, WRITE_OWNER and, for a directory, FILE_DELETE_CHILD.
+			name:  "not replaceable",
+			dir:   "D:P(A;;0x1201bf;;;{me})(A;OIIO;FA;;;{me})",
+			file:  "D:P(A;;0x1201bf;;;{me})",
+			fails: true,
+		},
+	} {
+		c := check.New(t)
+		dir := c.TempDir()
+		if tc.dir != "" {
+			setDACL(t, dir, strings.ReplaceAll(tc.dir, "{me}", me))
+			// Registered after c.TempDir, so it runs before the test directory is removed, which needs it.
+			t.Cleanup(func() { setDACL(t, dir, "D:P(A;OICI;FA;;;"+me+")") })
+		}
+		filename := filepath.Join(dir, "keep.txt")
+		created := filename
+		if tc.from != "" {
+			from := c.TempDir()
+			setDACL(t, from, strings.ReplaceAll(tc.from, "{me}", me))
+			created = filepath.Join(from, "keep.txt")
+		}
+		c.NoError(os.WriteFile(created, []byte("original"), 0o644))
+		c.NoError(os.WriteFile(created+":s", []byte("stream"), 0o644))
+		if created != filename {
+			c.NoError(os.Rename(created, filename))
+		}
+		if (tc.attr == windows.FILE_ATTRIBUTE_ENCRYPTED && !encryptFile(t, filename)) ||
+			(tc.attr == windows.FILE_ATTRIBUTE_COMPRESSED && !compressFile(t, filename)) {
+			t.Logf("%s: skipped", tc.name)
+			continue
+		}
+		if tc.file != "" {
+			setDACL(t, filename, strings.ReplaceAll(tc.file, "{me}", me))
+		}
+		name, err := windows.UTF16PtrFromString(filename)
+		c.NoError(err)
+		c.NoError(windows.SetFileAttributes(name, attrs))
+		want := daclString(t, filename)
+		f, err := xos.CreateSafeFile(filename)
+		c.NoError(err, tc.name)
+		_, err = f.WriteString("replacement")
+		c.NoError(err, tc.name)
+		_, err = os.ReadFile(f.Name())
+		c.HasError(err, "%s: the temporary file must not be shared for reading", tc.name)
+		c.Equal("", othersAccess(t, f.Name()), "%s: the temporary file must give only its owner access", tc.name)
+		tempName, err := windows.UTF16PtrFromString(f.Name())
+		c.NoError(err)
+		got, err := windows.GetFileAttributes(tempName)
+		c.NoError(err)
+		c.Equal(tc.attr, got&tc.attr, "%s: the temporary file must be encrypted or compressed as the file is", tc.name)
+		err = f.Commit()
+		c.NoError(f.Close(), tc.name)
+		content := "replacement"
+		if tc.fails {
+			c.HasError(err, tc.name)
+			content = "original"
+		} else {
+			c.NoError(err, tc.name)
+		}
+		data, err := os.ReadFile(filename)
+		c.NoError(err)
+		c.Equal(content, string(data), tc.name)
+		c.Equal(want, daclString(t, filename), "%s: the DACL must be kept", tc.name)
+		got, err = windows.GetFileAttributes(name)
+		c.NoError(err)
+		c.Equal(uint32(attrs)|tc.attr, got&(attrs|tc.attr),
+			"%s: the hidden and system attributes, and any encryption or compression, must be kept", tc.name)
+		data, err = os.ReadFile(filename + ":s")
+		c.NoError(err, "%s: the other stream must be kept", tc.name)
+		c.Equal("stream", string(data), tc.name)
+		entries, err := os.ReadDir(dir)
+		c.NoError(err)
+		c.Equal(1, len(entries), "%s: nothing else may be left behind", tc.name)
+	}
+}
+
+// encryptFile encrypts the file at path with EFS, or reports false, logging why, if its volume or Windows doesn't offer
+// EFS, as Windows Home, a ReFS volume or a policy disabling it doesn't.
+func encryptFile(t *testing.T, path string) bool {
+	t.Helper()
+	if volumeFlags(t, path)&windows.FILE_SUPPORTS_ENCRYPTION == 0 {
+		t.Logf("%s can't be encrypted, as its volume doesn't support EFS", path)
+		return false
+	}
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypt := windows.NewLazySystemDLL("advapi32.dll").NewProc("EncryptFileW")
+	if r, _, callErr := encrypt.Call(uintptr(unsafe.Pointer(p))); r == 0 {
+		if errors.Is(callErr, windows.ERROR_NOT_SUPPORTED) || errors.Is(callErr, windows.ERROR_EFS_DISABLED) {
+			t.Logf("%s can't be encrypted, as Windows doesn't offer EFS here: %v", path, callErr)
+			return false
+		}
+		t.Fatalf("%s could not be encrypted: %v", path, callErr)
+	}
+	return true
+}
+
+// compressFile compresses the file at path with NTFS compression, or reports false, logging why, if its volume doesn't
+// support compression, as a ReFS volume doesn't.
+func compressFile(t *testing.T, path string) bool {
+	t.Helper()
+	if volumeFlags(t, path)&windows.FILE_FILE_COMPRESSION == 0 {
+		t.Logf("%s can't be compressed, as its volume doesn't support compression", path)
+		return false
+	}
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h) //nolint:errcheck // the compression is set, or has failed, by now
+	format := uint16(1)          // COMPRESSION_FORMAT_DEFAULT
+	var n uint32
+	if err = windows.DeviceIoControl(h, windows.FSCTL_SET_COMPRESSION, (*byte)(unsafe.Pointer(&format)),
+		uint32(unsafe.Sizeof(format)), nil, 0, &n, nil); err != nil {
+		t.Fatalf("%s could not be compressed: %v", path, err)
+	}
+	return true
+}
+
+// volumeFlags returns the flags of the file system of the volume holding path.
+func volumeFlags(t *testing.T, path string) uint32 {
+	t.Helper()
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h) //nolint:errcheck // nothing was written, so there is nothing to lose
+	var flags uint32
+	if err = windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	return flags
+}
+
+// othersAccess returns the SIDs, other than its owner's and OWNER RIGHTS, that the DACL of path allows access, or ""
+// if there are none.
+func othersAccess(t *testing.T, path string) string {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dacl == nil {
+		return "everyone, as there is no DACL"
+	}
+	ownerRights, err := windows.StringToSid("S-1-3-4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var others []string
+	for i := range uint32(dacl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err = windows.GetAce(dacl, i, &ace); err != nil {
+			t.Fatal(err)
+		}
+		if sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)); ace.Header.AceType == windows.ACCESS_ALLOWED_ACE_TYPE &&
+			!sid.Equals(owner) && !sid.Equals(ownerRights) {
+			others = append(others, sid.String())
+		}
+	}
+	return strings.Join(others, ", ")
+}
+
+// daclString returns the DACL of path as a security descriptor string.
+func daclString(t *testing.T, path string) string {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Windows may give the owner and group too, though not asked for.
+	s := sd.String()
+	return s[max(strings.Index(s, "D:"), 0):]
 }
 
 // adminSharePath returns path, an absolute path on a drive, as a UNC path through the drive's admin share on

@@ -39,6 +39,7 @@ type SafeFile struct {
 	created   string // the file temp is a stream of, if created for it, to remove if not committed and empty
 	committed bool
 	closed    bool
+	private   bool // whether temp was created with a DACL giving only its owner access, which Commit replaces
 }
 
 // WriteSafeFile is WriteSafeFileWithMode with a mode of 0666, the mode os.Create uses.
@@ -84,7 +85,18 @@ func CreateSafeFile(filename string) (*SafeFile, error) {
 // such as a device or FIFO, which Commit would replace with a regular file rather than write to, and one wrapping
 // syscall.EISDIR if filename leads to a directory, which Commit could not replace.
 //
-// On Windows, if filename picks an alternate data stream of a file, such as "file.txt:s", the temporary file is a new
+// On Linux and macOS, an existing file also keeps its owner and group, and its extended attributes, which on Linux
+// include its POSIX ACL, though not security.capability, security.evm or security.ima, which grant privileges to or
+// vouch for its old content. Of these, any the OS doesn't let the temporary file be given is left off it, and Commit
+// fails, leaving the file as it was, if it can't read them.
+//
+// On Windows, an existing file also keeps its DACL as it is, inherited ACEs included, its owner, unless Windows doesn't
+// let the temporary file be given that owner, its hidden, system and not-content-indexed attributes, its alternate data
+// streams, and its encryption, for whoever can decrypt it, or compression, which the temporary file has from the start;
+// Commit fails, leaving the file as it was, if it can't read these or give the temporary file any but the owner. Until
+// Commit, the temporary file is shared with no one for reading or writing, and if the file exists, has a DACL that
+// gives only its owner access; if the file no longer exists by then, Commit gives it the DACL a new file there gets
+// instead. If filename picks an alternate data stream of a file, such as "file.txt:s", the temporary file is a new
 // stream of that file instead; if that file doesn't exist, it is created with the given mode, and removed again if not
 // committed, unless anything has been put in it by then. As Windows can't rename a stream onto one that exists, Commit
 // renames any stream filename picks aside first, so for a moment, neither is in place.
@@ -123,12 +135,13 @@ func CreateSafeFileWithMode(filename string, mode os.FileMode) (_ *SafeFile, err
 			}
 		}
 	}
-	// A new file gets the requested mode. Commit copies an existing file's mode, so until then the data is kept
-	// private.
+	// A new file gets the requested mode. Commit gives the temporary file an existing file's mode, so until then it is
+	// 0600, keeping the data private, except on Windows, where a mode sets only the read-only attribute, and createTemp
+	// keeps the data private instead.
 	perm := os.FileMode(0o600)
 	var f *os.File
 	var fi os.FileInfo
-	var isDir bool
+	var isDir, private bool
 	_, _, isStream := cutStream(target)
 	if fi, err = dir.Lstat(target); err == nil && !isStream {
 		// A junction is a directory, though Lstat doesn't report it as one. A stream of a directory is not.
@@ -145,10 +158,13 @@ func CreateSafeFileWithMode(filename string, mode os.FileMode) (_ *SafeFile, err
 		// Renaming over a directory would fail, but only once everything had been written.
 		err = &fs.PathError{Op: openOp, Path: filename, Err: syscall.EISDIR}
 	default:
-		if errors.Is(err, os.ErrNotExist) {
+		var replaced os.FileInfo
+		if err == nil {
+			replaced = fi
+		} else if errors.Is(err, os.ErrNotExist) {
 			perm = mode
 		}
-		f, err = dir.OpenFile(temp, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
+		f, private, err = dir.createTemp(temp, target, perm, replaced)
 	}
 	if created != nil {
 		if err == nil {
@@ -171,11 +187,12 @@ func CreateSafeFileWithMode(filename string, mode os.FileMode) (_ *SafeFile, err
 		return nil, err
 	}
 	sf := &SafeFile{
-		File:   f,
-		dir:    dir,
-		name:   filename,
-		target: target,
-		temp:   temp,
+		File:    f,
+		dir:     dir,
+		name:    filename,
+		target:  target,
+		temp:    temp,
+		private: private,
 	}
 	if created != nil {
 		sf.created = created.Name()
@@ -222,13 +239,16 @@ func (f *SafeFile) commit(prepare func() error) (err error) {
 		}
 		_ = f.dir.Close() //nolint:errcheck // the rename is done, or has failed, by now
 	}()
+	if err = f.keepMetadata(); err != nil {
+		return errs.Wrap(err)
+	}
 	if err = prepare(); err != nil {
 		return err
 	}
 	if err = f.File.Close(); err != nil {
 		return errs.Wrap(err)
 	}
-	if err = f.dir.replace(f.temp, f.target); err != nil {
+	if err = f.dir.replace(f.temp, f.target, f.private); err != nil {
 		return errs.Wrap(err)
 	}
 	return nil

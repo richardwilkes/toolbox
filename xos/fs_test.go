@@ -96,6 +96,16 @@ func TestMoveFile(t *testing.T) {
 	c.NoError(xos.MoveFile(srcFile, srcFile))
 	c.True(xos.FileExists(srcFile))
 
+	// Moving a file onto another of its streams, which share its file ID, fails, as rename can't, rather than doing
+	// nothing.
+	if runtime.GOOS == xos.WindowsOS {
+		c.NoError(os.WriteFile(srcFile+":s", []byte("stream"), 0o644))
+		c.HasError(xos.MoveFile(srcFile, srcFile+":s"))
+		content, err = os.ReadFile(srcFile + ":s")
+		c.NoError(err)
+		c.Equal("stream", string(content))
+	}
+
 	dstFile = filepath.Join(tmpDir, "missing", "parent", "dest.txt")
 	c.NoError(xos.MoveFile(srcFile, dstFile))
 	c.False(xos.FileExists(srcFile))
@@ -157,6 +167,15 @@ func TestCopy(t *testing.T) {
 		copiedContent, err = os.ReadFile(srcFile)
 		c.NoError(err)
 		c.Equal(string(content), string(copiedContent), same)
+	}
+
+	// Copying a file onto another of its streams, which share its file ID, copies it.
+	if runtime.GOOS == xos.WindowsOS {
+		c.NoError(os.WriteFile(srcFile+":s", []byte("stream"), 0o644))
+		c.NoError(xos.Copy(srcFile, srcFile+":s"))
+		copiedContent, err = os.ReadFile(srcFile + ":s")
+		c.NoError(err)
+		c.Equal(string(content), string(copiedContent))
 	}
 
 	srcDir := filepath.Join(tmpDir, "srcdir")
@@ -256,6 +275,28 @@ func TestCopy(t *testing.T) {
 		c.HasError(xos.Copy(srcDir, filepath.Join(srcDirJunction, "sub")))
 		c.False(xos.IsDir(filepath.Join(srcDir, "x", "sub")))
 
+		// Copying a volume's root into its own subtree on the NT device behind it fails as such. The destination is
+		// beneath a file, so that if this isn't detected, the copy fails at once rather than copying the volume.
+		root := filepath.VolumeName(tmpDir) + `\`
+		err = xos.Copy(root, `\\?\GLOBALROOT`+ntDevicePath(t, srcFile)+`\sub`)
+		c.True(err != nil && strings.Contains(err.Error(), "own subtree"), "copying %s into itself must be refused: %v",
+			root, err)
+
+		// Names Win32 would strip a trailing dot or space from are copied as they are.
+		dotSrc := filepath.Join(tmpDir, "dot-src")
+		c.NoError(os.Mkdir(dotSrc, 0o755))
+		dotNames := []string{"a", "a.", "a "}
+		for _, name := range dotNames {
+			c.NoError(os.WriteFile(`\\?\`+filepath.Join(dotSrc, name), []byte(name), 0o644))
+		}
+		dotDst := filepath.Join(tmpDir, "dot-dst")
+		c.NoError(xos.Copy(dotSrc, dotDst))
+		for _, name := range dotNames {
+			copiedContent, err = os.ReadFile(`\\?\` + filepath.Join(dotDst, name))
+			c.NoError(err, "%q", name)
+			c.Equal(name, string(copiedContent))
+		}
+
 		// A symlink is not copied onto a symlink or directory it resolves through on the way to where a junction leads,
 		// which would be replaced by a link through itself.
 		throughDir := filepath.Join(tmpDir, "through")
@@ -278,6 +319,14 @@ func TestCopy(t *testing.T) {
 		c.NoError(os.Symlink(filepath.Join("empty-junction", "f.txt"), emptyJunctionLink))
 		c.HasError(xos.Copy(emptyJunctionLink, emptyDir))
 		var emptyInfo os.FileInfo
+		emptyInfo, err = os.Lstat(emptyDir)
+		c.NoError(err)
+		c.True(err == nil && emptyInfo.IsDir())
+
+		// Nor where the junction is on a remote volume, whose server follows it.
+		err = xos.Copy(adminSharePath(t, emptyJunctionLink), adminSharePath(t, emptyDir))
+		c.True(err != nil && strings.Contains(err.Error(), "resolves through"),
+			"copying a symlink onto a directory it resolves through on a share must be refused: %v", err)
 		emptyInfo, err = os.Lstat(emptyDir)
 		c.NoError(err)
 		c.True(err == nil && emptyInfo.IsDir())
@@ -325,6 +374,16 @@ func TestCopy(t *testing.T) {
 	fi, err = os.Stat(dstFile)
 	c.NoError(err)
 	c.Equal(fs.FileMode(0o444), fi.Mode())
+
+	// The copy's mode is given the file holding an existing stream it replaces, as it is the file holding a new one.
+	if runtime.GOOS == xos.WindowsOS {
+		dstFile = filepath.Join(tmpDir, "dst-stream.txt")
+		c.NoError(os.WriteFile(dstFile+":s", []byte("stream"), 0o644))
+		c.NoError(xos.Copy(srcFile, dstFile+":s"))
+		fi, err = os.Stat(dstFile)
+		c.NoError(err)
+		c.Equal(fs.FileMode(0o444), fi.Mode())
+	}
 
 	// A special file, such as a device or FIFO, is neither replaced as the destination, nor given the copy's mode.
 	if runtime.GOOS != xos.WindowsOS {
@@ -542,6 +601,17 @@ func TestCopySymlinkReplacesDestinationAndCreatesParents(t *testing.T) {
 		data, err = os.ReadFile(lockedFile)
 		c.NoError(err, "the destination must be left in place")
 		c.Equal("existing", string(data), "the destination must be left as it was")
+
+		// Destination is a stream of a file, which can't be made a symlink, or the file's default stream.
+		streamFile := filepath.Join(tmpDir, "stream-file.txt")
+		c.NoError(os.WriteFile(streamFile, []byte("file"), 0o644))
+		c.NoError(os.WriteFile(streamFile+":s", []byte("stream"), 0o644))
+		for stream, want := range map[string]string{":s": "stream", "::$DATA": "file"} {
+			c.HasError(xos.Copy(srcLink, streamFile+stream), stream)
+			data, err = os.ReadFile(streamFile + stream)
+			c.NoError(err, "%s: the destination must be left in place", stream)
+			c.Equal(want, string(data), "%s: the destination must be left as it was", stream)
+		}
 	}
 
 	// Destination's parent directories do not exist yet.

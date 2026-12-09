@@ -205,8 +205,16 @@ func (d dirHandle) symlink(target, name string, _ fs.FileInfo) error {
 	return nil
 }
 
-// replace is Rename, as only Windows has streams of a file, which a file can't be renamed onto.
-func (d dirHandle) replace(from, to string) error {
+// createTemp is OpenFile for temp with O_RDWR|O_CREATE|O_EXCL and perm, and reports false, as only on Windows does a
+// temporary file need more to keep its data private than the mode, or anything of the file it is to replace.
+func (d dirHandle) createTemp(temp, _ string, perm fs.FileMode, _ fs.FileInfo) (*os.File, bool, error) {
+	f, err := d.OpenFile(temp, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
+	return f, false, err
+}
+
+// replace is Rename, as only Windows has streams of a file, which a file can't be renamed onto. It ignores private, as
+// only on Windows can createTemp report it.
+func (d dirHandle) replace(from, to string, _ bool) error {
 	return d.Rename(from, to)
 }
 

@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -229,6 +230,13 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 			write: func(path string) error { return os.WriteFile(path, []byte("replacement"), 0o644) },
 		},
 	}
+	symlinks := 0
+	if runtime.GOOS != "windows" { // Windows counts reparse points instead
+		symlinks = maxSymlinks(t)
+	}
+	// Each link but the first leads through the directory link d, which the OS counts too.
+	viaDirLinks := linkChain((symlinks+1)/2+1, "", "sub/real.txt", "d/")
+	viaDirLinks["d"] = "."
 	for _, tc := range []struct {
 		name string
 		// Symlinks to create, mapped to their targets, in which "{above-root}" is a relative path leading from the test
@@ -250,10 +258,12 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 		windows  string // If not "", want on Windows, such as where it removes ".." from a symlink's target lexically.
 		// POSIX only: directories, created if missing, to leave writable and searchable, but not readable.
 		dropBoxes []string
-		posix     bool // Windows removes ".." elements lexically.
+		posix     bool // Windows removes ".." elements lexically, and counts reparse points rather than symlinks.
 		winFail   bool // Windows fails a link target that leads above the volume root.
 		relative  bool // Whether rawLinks have SYMLINK_FLAG_RELATIVE set.
-		share     bool // rawLinks use "{share-dir}", so the case fails if the admin share can't be reached.
+		// rawLinks use "{share-dir}", or remote is set, so the case fails if the admin share can't be reached.
+		share  bool
+		remote bool // Windows only: the path is written through its drive's admin share on localhost.
 		// POSIX only: "{long}" in links, write and want is a path of directories to create, relative to the test
 		// directory, without symlinks, after which "/a" makes as long a path as the OS takes.
 		long bool
@@ -522,11 +532,89 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 			write:     "{long}/l",
 			want:      "alias/f",
 		},
+		{
+			name:  "links as many as the OS follows",
+			links: linkChain(symlinks, "", "sub/real.txt", ""),
+			write: "l" + strconv.Itoa(symlinks),
+			want:  "sub/real.txt",
+			posix: true,
+		},
+		{
+			name:  "links more than the OS follows",
+			links: linkChain(symlinks+1, "", "sub/real.txt", ""),
+			write: "l" + strconv.Itoa(symlinks+1),
+			posix: true,
+		},
+		{
+			name:  "links with dir links more than the OS follows",
+			links: viaDirLinks,
+			write: "l" + strconv.Itoa(len(viaDirLinks)-1),
+			posix: true,
+		},
 		{name: "dotdot in verbatim path", prefix: `\\?\`, write: "sub/inner/../new.txt"},
 		{name: "NT path", prefix: `\??\`, write: "sub/real.txt", want: "sub/real.txt"},
+		{
+			name:     "NT device path under a GLOBALROOT alias as link target",
+			rawLinks: map[string]string{"link.txt": `\GLOBAL??\GLOBALROOT{device-dir}\sub\real.txt`},
+			write:    "link.txt",
+			want:     "sub/real.txt",
+		},
+		// Windows counts the reparse points it follows: \??\C: in the path and in an absolute target, each link, and
+		// to apply a relative target, each junction in the path to the link's directory again, with its \??\C:.
+		{
+			name:     "relative links as many as Windows follows",
+			rawLinks: linkChain(62, "", `sub\real.txt`, ""),
+			relative: true,
+			write:    "l62",
+			want:     "sub/real.txt",
+		},
+		{
+			name:     "relative links more than Windows follows",
+			rawLinks: linkChain(63, "", `sub\real.txt`, ""),
+			relative: true,
+			write:    "l63",
+		},
+		{
+			name:     "absolute links as many as Windows follows",
+			rawLinks: linkChain(31, "", `\??\{dir}\sub\real.txt`, `\??\{dir}\`),
+			write:    "l31",
+			want:     "sub/real.txt",
+		},
+		{
+			name:     "absolute links more than Windows follows",
+			rawLinks: linkChain(32, "", `\??\{dir}\sub\real.txt`, `\??\{dir}\`),
+			write:    "l32",
+		},
+		{
+			name:      "relative links through a junction as many as Windows follows",
+			junctions: map[string]string{"junction": `\??\{dir}\sub`},
+			rawLinks:  linkChain(20, "sub/", "real.txt", ""),
+			relative:  true,
+			write:     "junction/l20",
+			want:      "sub/real.txt",
+		},
+		{
+			name:      "relative links through a junction more than Windows follows",
+			junctions: map[string]string{"junction": `\??\{dir}\sub`},
+			rawLinks:  linkChain(21, "sub/", "real.txt", ""),
+			relative:  true,
+			write:     "junction/l21",
+		},
+		{
+			// Windows leaves the junction to the server, so following it again costs none of the reparse points it
+			// follows itself.
+			name:      "relative links through a junction on an SMB share",
+			junctions: map[string]string{"junction": `\??\{dir}\sub`},
+			rawLinks:  linkChain(21, "sub/", "real.txt", ""),
+			relative:  true,
+			share:     true,
+			remote:    true,
+			write:     "junction/l21",
+			want:      "sub/real.txt",
+		},
 	} {
 		if ((tc.posix || tc.long || tc.dropBoxes != nil) && runtime.GOOS == "windows") ||
-			((tc.junctions != nil || tc.rawLinks != nil || tc.prefix != "" || tc.stream != "") &&
+			((tc.junctions != nil || tc.rawLinks != nil || tc.prefix != "" || tc.stream != "" || tc.remote) &&
 				runtime.GOOS != "windows") {
 			continue
 		}
@@ -601,7 +689,11 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 					// Registered after c.TempDir, so it runs before the test directory is removed, which needs it.
 					t.Cleanup(func() { c.NoError(os.Chmod(path(dropBox), 0o755)) })
 				}
-				switch err = writer.write(tc.prefix + path(strings.ReplaceAll(tc.write, "{dir-from-root}", rel))); {
+				written := tc.prefix + path(strings.ReplaceAll(tc.write, "{dir-from-root}", rel))
+				if tc.remote {
+					written = adminSharePath(t, written)
+				}
+				switch err = writer.write(written); {
 				case want == "" && err == nil:
 					t.Errorf("Expected an error; the files in the test directory holding the data: %v",
 						filesHolding(dir, "replacement"))
@@ -626,6 +718,40 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 			})
 		}
 	}
+}
+
+// linkChain returns n links for rawLinks, dir+"l1" to the first target and each later one, dir+"l2" to dir+"l<n>", to
+// prefix followed by the name of the one before it.
+func linkChain(n int, dir, first, prefix string) map[string]string {
+	links := map[string]string{dir + "l1": first}
+	for i := 2; i <= n; i++ {
+		links[dir+"l"+strconv.Itoa(i)] = prefix + "l" + strconv.Itoa(i-1)
+	}
+	return links
+}
+
+// maxSymlinks returns the length of the longest chain of symlinks in a test directory that a POSIX OS follows, which is
+// less than the number it follows in a path by those in the test directory's own path.
+func maxSymlinks(t *testing.T) int {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "l0"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for n := 1; n <= 1000; n++ {
+		link := filepath.Join(dir, "l"+strconv.Itoa(n))
+		if err := os.Symlink("l"+strconv.Itoa(n-1), link); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(link); err != nil {
+			if !errors.Is(err, syscall.ELOOP) {
+				t.Fatal(err)
+			}
+			return n - 1
+		}
+	}
+	t.Fatal("no limit on the symlinks followed found")
+	return 0
 }
 
 // filesHolding returns the regular files in dir, found without following links, that hold data, as slash-separated

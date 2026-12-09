@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -50,6 +51,73 @@ func cutStream(string) (file, stream string, found bool) {
 	return "", "", false
 }
 
+// keepMetadata gives the temporary file the owner and group of the file it is to replace, if that exists, as far as the
+// OS lets it, and the extended attributes keepXattrs gives it. Of the rest of what describes that file, keepMode gives
+// the temporary file its mode.
+func (f *SafeFile) keepMetadata() error {
+	// Not through a symlink, as only the name is replaced, nor waiting for a writer, should it be a FIFO by now.
+	target, err := f.dir.OpenFile(f.target, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer target.Close() //nolint:errcheck // nothing was written, so there is nothing to lose
+	fi, err := target.Stat()
+	if err != nil {
+		return err
+	}
+	if err = f.keepOwner(fi); err != nil {
+		return err
+	}
+	return keepXattrs(target, f.File)
+}
+
+// keepOwner gives the temporary file the owner and group of the file fi describes, as far as the OS lets it. Only what
+// differs is changed, as the temporary file usually has both already.
+func (f *SafeFile) keepOwner(fi fs.FileInfo) error {
+	want, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	tempInfo, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	have, ok := tempInfo.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	uid, gid := -1, -1
+	if have.Uid != want.Uid {
+		uid = int(want.Uid)
+	}
+	if have.Gid != want.Gid {
+		gid = int(want.Gid)
+	}
+	if uid == -1 && gid == -1 {
+		return nil
+	}
+	// Only a privileged process may give a file away, and any other only a group it is in, nor may any give an ID that
+	// isn't valid there, such as in a user namespace.
+	err = f.Chown(uid, gid)
+	if uid != -1 && gid != -1 && (isDenied(err) || errors.Is(err, syscall.EINVAL)) {
+		err = f.Chown(-1, gid)
+	}
+	if isDenied(err) || errors.Is(err, syscall.EINVAL) {
+		return nil
+	}
+	return err
+}
+
+// isDenied reports whether err is from the OS not letting a file be changed as asked, or not supporting the change, as
+// a FUSE file system that doesn't implement chown reports with ENOSYS.
+func isDenied(err error) bool {
+	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.ENOTSUP) ||
+		errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOSYS)
+}
+
 // removeIfEmpty leaves path in place, as only on Windows does a SafeFile create a file, for a stream of it, to remove.
 func removeIfEmpty(string) error {
 	return nil
@@ -71,6 +139,11 @@ func openDir(path string) (dirHandle, error) {
 // for a relative target, rather than making the path absolute and replacing each symlink in it with its target, any of
 // which can make it too long for the OS.
 func openTarget(filename string) (dir dirHandle, name string, err error) {
+	// The OS counts the symlinks it follows in those directories toward its limit for the whole of filename, so only it
+	// can tell whether that is exceeded.
+	if _, statErr := os.Stat(filename); errors.Is(statErr, syscall.ELOOP) {
+		return dirHandle{}, "", errs.Wrap(statErr)
+	}
 	path := filename
 	for links := 0; ; links++ {
 		i := strings.LastIndexByte(path, '/') + 1
@@ -88,7 +161,7 @@ func openTarget(filename string) (dir dirHandle, name string, err error) {
 		switch {
 		case name == "" || name == "." || name == "..": // from a symlink's target
 			err = &fs.PathError{Op: openOp, Path: filename, Err: syscall.EISDIR}
-		case links > 255:
+		case links > maxReparses:
 			err = errs.Newf("too many symlinks in %s", filename)
 		default:
 			var fi fs.FileInfo
@@ -112,14 +185,28 @@ func isJunction(string, fs.FileInfo) (bool, error) {
 	return false, nil
 }
 
-// readLink returns the target of the symlink at path, which fi describes, or false if it is not one. It never reports a
-// junction, as only Windows has junctions.
-func readLink(path string, fi fs.FileInfo) (target string, isLink, junction bool, err error) {
+// maxReparses is the number of symlinks the OS follows in a path before failing with ELOOP, its MAXSYMLINKS: 40 on
+// Linux and 32 on macOS.
+var maxReparses = func() int {
+	if runtime.GOOS == LinuxOS {
+		return 40
+	}
+	return 32
+}()
+
+// volumeReparses returns 0, as only Windows counts links followed to reach a volume.
+func volumeReparses(string) int {
+	return 0
+}
+
+// readLink returns the target of the symlink at path, which fi describes, and 1, the links followed in following it, or
+// 0 if it is not one. It never reports a junction, as only Windows has junctions.
+func readLink(path string, fi fs.FileInfo) (target string, reparses int, junction bool, err error) {
 	if fi.Mode()&fs.ModeSymlink == 0 {
-		return "", false, false, nil
+		return "", 0, false, nil
 	}
 	if target, err = os.Readlink(path); err != nil {
-		return "", false, false, err
+		return "", 0, false, err
 	}
-	return target, true, false, nil
+	return target, 1, false, nil
 }
