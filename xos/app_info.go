@@ -25,8 +25,8 @@ var (
 	AppCmdName string
 	// AppName holds the name of the application. By default, this is the same as AppCmdName.
 	AppName string
-	// CopyrightStartYear holds the starting year to place in the copyright banner. If not set explicitly, it is the year
-	// of the "vcs.time" build setting, or the current year if that is unavailable.
+	// CopyrightStartYear holds the starting year to place in the copyright banner. If not set explicitly, it is the
+	// year of the "vcs.time" build setting, or the current year if that is unavailable.
 	CopyrightStartYear string
 	// CopyrightEndYear holds the ending year to place in the copyright banner. If not set explicitly, it is the year of
 	// the "vcs.time" build setting, or the current year if that is unavailable.
@@ -46,8 +46,8 @@ var (
 	VCSVersion string
 	// VCSModified is true if the "vcs.modified" build setting is true.
 	VCSModified bool
-	// BuildNumber holds the build number. If not set explicitly, it is the "vcs.time" build setting (or the current time
-	// if that is unavailable) formatted as YYYYMMDDhhmmss.
+	// BuildNumber holds the build number. If not set explicitly, it is the "vcs.time" build setting (or the current
+	// time if that is unavailable) formatted as YYYYMMDDhhmmss.
 	BuildNumber string
 	// AppIdentifier holds the application's uniform type identifier (UTI), in reverse-DNS form and containing only
 	// alphanumeric (A-Z, a-z, 0-9), hyphen (-), and period (.) characters, e.g. "com.ajax.Hello".

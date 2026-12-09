@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/richardwilkes/toolbox/v2/check"
@@ -161,8 +162,8 @@ func TestWriteSafeFileWithModeSetsNewFileMode(t *testing.T) {
 	c := check.New(t)
 	names := []string{"new.txt"}
 	if runtime.GOOS == "windows" {
-		// Of the permission bits, Windows keeps only the owner's write bit, as one read-only flag for a file and all its
-		// streams.
+		// Of the permission bits, Windows keeps only the owner's write bit, as one read-only flag for a file and all
+		// its streams.
 		names = append(names, "new.txt:s")
 	}
 	for _, mode := range []os.FileMode{0o444, 0o600, 0o640, 0o664} {
@@ -247,12 +248,22 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 		prefix   string // Windows only: a prefix for the path to write, such as \\?\, which Win32 passes on unchanged.
 		want     string // The file that must receive the data, or "" if the write must fail.
 		windows  string // If not "", want on Windows, such as where it removes ".." from a symlink's target lexically.
-		posix    bool   // Windows removes ".." elements lexically.
-		winFail  bool   // Windows fails a link target that leads above the volume root.
-		relative bool   // Whether rawLinks have SYMLINK_FLAG_RELATIVE set.
-		share    bool   // rawLinks use "{share-dir}", so the case fails if the admin share can't be reached.
+		// POSIX only: directories, created if missing, to leave writable and searchable, but not readable.
+		dropBoxes []string
+		posix     bool // Windows removes ".." elements lexically.
+		winFail   bool // Windows fails a link target that leads above the volume root.
+		relative  bool // Whether rawLinks have SYMLINK_FLAG_RELATIVE set.
+		share     bool // rawLinks use "{share-dir}", so the case fails if the admin share can't be reached.
+		// POSIX only: "{long}" in links, write and want is a path of directories to create, relative to the test
+		// directory, without symlinks, after which "/a" makes as long a path as the OS takes.
+		long bool
 	}{
-		{name: "existing", links: map[string]string{"link.txt": "sub/real.txt"}, write: "link.txt", want: "sub/real.txt"},
+		{
+			name:  "existing",
+			links: map[string]string{"link.txt": "sub/real.txt"},
+			write: "link.txt",
+			want:  "sub/real.txt",
+		},
 		{name: "dangling", links: map[string]string{"link.txt": "sub/new.txt"}, write: "link.txt", want: "sub/new.txt"},
 		{
 			name:  "dotdot after dir link",
@@ -471,10 +482,50 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 			write: "link.txt",
 			want:  "sub/real.txt.",
 		},
+		{name: "path as long as the OS takes", long: true, write: "{long}/a", want: "{long}/a"},
+		{
+			name:  "dir link to a path that would be too long",
+			long:  true,
+			links: map[string]string{"link": "{long}"},
+			write: "link/ab",
+			want:  "link/ab",
+		},
+		{
+			name: "dir in link target from a path as long as the OS takes",
+			long: true,
+			// Names of 1 byte, as {long} leaves room for no longer one.
+			links: map[string]string{"{long}/l": "d/f", "{long}/d": "."},
+			write: "{long}/l",
+			want:  "{long}/f",
+		},
+		{name: "in a drop box", dropBoxes: []string{"sub"}, write: "sub/real.txt", want: "sub/real.txt"},
+		{
+			name:      "in a drop box as long as the OS takes",
+			long:      true,
+			dropBoxes: []string{"{long}"},
+			write:     "{long}/a",
+			want:      "{long}/a",
+		},
+		{
+			name:      "link in a drop box",
+			links:     map[string]string{"sub/link.txt": "new.txt"},
+			dropBoxes: []string{"sub"},
+			write:     "sub/link.txt",
+			want:      "sub/new.txt",
+		},
+		{
+			name: "link to a drop box in a drop box as long as the OS takes",
+			long: true,
+			// The data is read back through alias, as {long}/i/f is too long a path for the OS.
+			links:     map[string]string{"{long}/l": "i/f", "alias": "{long}/i"},
+			dropBoxes: []string{"{long}", "{long}/i"},
+			write:     "{long}/l",
+			want:      "alias/f",
+		},
 		{name: "dotdot in verbatim path", prefix: `\\?\`, write: "sub/inner/../new.txt"},
 		{name: "NT path", prefix: `\??\`, write: "sub/real.txt", want: "sub/real.txt"},
 	} {
-		if (tc.posix && runtime.GOOS == "windows") ||
+		if ((tc.posix || tc.long || tc.dropBoxes != nil) && runtime.GOOS == "windows") ||
 			((tc.junctions != nil || tc.rawLinks != nil || tc.prefix != "" || tc.stream != "") &&
 				runtime.GOOS != "windows") {
 			continue
@@ -491,11 +542,20 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 			t.Run(tc.name+" with "+writer.name, func(t *testing.T) {
 				c := check.New(t)
 				dir := c.TempDir()
-				// Built without filepath.Join, which would remove ".." elements.
-				path := func(rel string) string { return dir + string(filepath.Separator) + filepath.FromSlash(rel) }
 				resolved, err := filepath.EvalSymlinks(dir)
 				if err != nil {
 					t.Fatal(err)
+				}
+				base, long := dir, ""
+				if tc.long {
+					// macOS fails a path that would be too long with a symlink's target in place of its name.
+					base = resolved
+					long = longPath(maxPathLen(t) - len(base) - 3)
+				}
+				// Built without filepath.Join, which would remove ".." elements.
+				path := func(rel string) string {
+					rel = strings.ReplaceAll(rel, "{long}", long)
+					return base + string(filepath.Separator) + filepath.FromSlash(rel)
 				}
 				rel := resolved[len(filepath.VolumeName(resolved))+1:]
 				aboveRoot := strings.Repeat("../", strings.Count(rel, string(filepath.Separator))+2) +
@@ -507,6 +567,9 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 				}
 				c.NoError(os.MkdirAll(path("sub/inner"), 0o755))
 				c.NoError(os.WriteFile(path("sub/real.txt"), []byte("original"), 0o644))
+				if tc.long {
+					c.NoError(os.MkdirAll(path("{long}"), 0o755))
+				}
 				if tc.fifo != "" {
 					c.NoError(exec.Command("mkfifo", path(tc.fifo)).Run())
 				}
@@ -514,7 +577,7 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 					c.NoError(os.WriteFile(path(tc.stream), []byte("original"), 0o644))
 				}
 				for link, target := range tc.links {
-					target = strings.ReplaceAll(target, "{above-root}", aboveRoot)
+					target = strings.NewReplacer("{above-root}", aboveRoot, "{long}", long).Replace(target)
 					symlinkOrSkip(t, filepath.FromSlash(target), path(link))
 					got, readErr := os.Readlink(path(link))
 					c.NoError(readErr)
@@ -528,6 +591,15 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 						"{drive}", filepath.VolumeName(resolved), "{dir-from-root}", rel,
 						"{share-dir}", adminSharePath(t, resolved)[2:])
 					createSymlink(t, path(link), replacer.Replace(target), replacer.Replace(target), tc.relative)
+				}
+				if tc.dropBoxes != nil && os.Geteuid() == 0 {
+					t.Skip("root reads a directory whatever its permissions")
+				}
+				for _, dropBox := range tc.dropBoxes {
+					c.NoError(os.MkdirAll(path(dropBox), 0o755))
+					c.NoError(os.Chmod(path(dropBox), 0o300))
+					// Registered after c.TempDir, so it runs before the test directory is removed, which needs it.
+					t.Cleanup(func() { c.NoError(os.Chmod(path(dropBox), 0o755)) })
 				}
 				switch err = writer.write(tc.prefix + path(strings.ReplaceAll(tc.write, "{dir-from-root}", rel))); {
 				case want == "" && err == nil:
@@ -585,13 +657,42 @@ func TestWriteSafeFile_InvalidFilename(t *testing.T) {
 	dir := c.TempDir()
 	c.Chdir(dir)
 	sep := string(filepath.Separator)
-	for _, name := range []string{"", ".", "..", "newdir" + sep, "newdir" + sep + "."} {
+	// The names refused, mapped to the error each is refused with.
+	names := map[string]error{
+		"":                   os.ErrInvalid,
+		".":                  os.ErrInvalid,
+		"..":                 os.ErrInvalid,
+		"newdir" + sep:       os.ErrInvalid,
+		"newdir" + sep + ".": os.ErrInvalid,
+		// A directory, which a file can't be renamed over.
+		"dir": syscall.EISDIR,
+	}
+	// What is in the directory, mapped to its type.
+	types := map[string]fs.FileMode{"dir": fs.ModeDir}
+	c.NoError(os.Mkdir("dir", 0o755))
+	if runtime.GOOS == "windows" {
+		createJunction(t, filepath.Join(dir, "junction"), `\??\`+filepath.Join(dir, "dir"))
+		names["junction"] = syscall.EISDIR
+		types["junction"] = fs.ModeIrregular
+	} else {
+		// A special file, which would be replaced with a regular file rather than written to.
+		c.NoError(exec.Command("mkfifo", "fifo").Run())
+		names["fifo"] = os.ErrInvalid
+		types["fifo"] = fs.ModeNamedPipe
+	}
+	for name, want := range names {
+		written := false
 		err := xos.WriteSafeFile(name, func(_ io.Writer) error {
+			written = true
 			return nil
 		})
-		c.True(errors.Is(err, os.ErrInvalid), "%q: expected os.ErrInvalid, got %v", name, err)
+		c.True(errors.Is(err, want), "%q: expected %v, got %v", name, want, err)
+		c.False(written, "%q must be refused before anything is written", name)
 	}
 	entries, err := os.ReadDir(dir)
 	c.NoError(err)
-	c.Equal(0, len(entries), "no file may be created for an invalid name")
+	c.Equal(len(types), len(entries), "no file may be created for an invalid name")
+	for _, entry := range entries {
+		c.Equal(types[entry.Name()], entry.Type(), "%s must be left as it was", entry.Name())
+	}
 }

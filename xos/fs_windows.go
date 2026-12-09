@@ -40,8 +40,8 @@ func isCrossDevice(err error) bool {
 
 // absPath returns path made absolute, cleaning it as Windows does before following any symlink in it, in the \\?\ form,
 // so that a name looked up on its own keeps what Win32 removes only from the last name of a path, such as a trailing
-// space. A path already in the \\?\ or \??\ form, which Win32 passes on unchanged, isn't cleaned, but fails if it has an
-// empty element other than a trailing one, a "." or ".." element, or a "/", none of which Windows can look up.
+// space. A path already in the \\?\ or \??\ form, which Win32 passes on unchanged, isn't cleaned, but fails if it has
+// an empty element other than a trailing one, a "." or ".." element, or a "/", none of which Windows can look up.
 func absPath(path string) (string, error) {
 	if strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\??\`) {
 		elems := strings.Split(path[4:], `\`)
@@ -148,6 +148,66 @@ func symlink(target, newname string, like fs.FileInfo) (err error) {
 	return err
 }
 
+// dirHandle is a directory, in which files are made, renamed and removed by their paths, the directory's joined to
+// their names, as os gives Windows a path of any length in a form it takes.
+type dirHandle struct {
+	path string
+}
+
+// openDir returns the directory at path, or the working directory if path is "".
+func openDir(path string) (dirHandle, error) {
+	return dirHandle{path: path}, nil
+}
+
+// Close does nothing, as nothing is open.
+func (d dirHandle) Close() error {
+	return nil
+}
+
+// OpenFile is os.OpenFile for name in the directory.
+func (d dirHandle) OpenFile(name string, flag int, perm fs.FileMode) (*os.File, error) {
+	return os.OpenFile(joinPath(d.path, name), flag, perm)
+}
+
+// Lstat is os.Lstat for name in the directory.
+func (d dirHandle) Lstat(name string) (fs.FileInfo, error) {
+	return os.Lstat(joinPath(d.path, name))
+}
+
+// Stat is os.Stat for name in the directory.
+func (d dirHandle) Stat(name string) (fs.FileInfo, error) {
+	return os.Stat(joinPath(d.path, name))
+}
+
+// Remove is os.Remove for name in the directory.
+func (d dirHandle) Remove(name string) error {
+	return os.Remove(joinPath(d.path, name))
+}
+
+// Rename is os.Rename for names in the directory.
+func (d dirHandle) Rename(oldname, newname string) error {
+	return os.Rename(joinPath(d.path, oldname), joinPath(d.path, newname))
+}
+
+// symlink is symlink for name in the directory.
+func (d dirHandle) symlink(target, name string, like fs.FileInfo) error {
+	return symlink(target, joinPath(d.path, name), like)
+}
+
+// replace is rename for names in the directory.
+func (d dirHandle) replace(from, to string) error {
+	return rename(joinPath(d.path, from), joinPath(d.path, to))
+}
+
+// openTarget returns the absolute path of the file that opening filename to write to it, creating the file if need be,
+// leads to, and a dirHandle that takes the path as it is.
+func openTarget(filename string) (dirHandle, string, error) {
+	// Unlike filepath.Clean and filepath.EvalSymlinks, walkPath applies ".." elements after symlinks as the OS does and
+	// resolves a dangling symlink to the file it would create.
+	target, _, err := walkPath(filename, false, nil)
+	return dirHandle{}, target, err
+}
+
 // cutStream cuts path, absolute and in the \\?\ form, at the first ":" in its last name, into the file and what picks a
 // stream of it, such as "s", "s:$DATA", or ":$DATA" for its default stream, the file itself, or returns false if there
 // is no ":" there.
@@ -177,7 +237,7 @@ func rename(from, to string) error {
 	moved := err == nil
 	if err = renameStream(from, stream); err != nil {
 		if moved {
-			_ = renameStream(file+":"+aside, stream) //nolint:errcheck // best-effort restore; the original error matters
+			_ = renameStream(file+":"+aside, stream) //nolint:errcheck // best-effort restore; err is what matters
 		}
 		return err
 	}
@@ -211,8 +271,8 @@ func renameStream(path, stream string) (err error) {
 		return err
 	}
 	name = name[:len(name)-1] // without its NUL
-	// FILE_RENAME_INFO, as a struct rather than bytes, since Windows rejects a buffer that isn't aligned, with room for a
-	// ":", the longest stream name, and a ":$DATA" type.
+	// FILE_RENAME_INFO, as a struct rather than bytes, since Windows rejects a buffer that isn't aligned, with room for
+	// a ":", the longest stream name, and a ":$DATA" type.
 	var info struct {
 		flags  uint32
 		root   windows.Handle
@@ -253,8 +313,8 @@ func removeIfEmpty(path string) (err error) {
 		return err
 	}
 	defer windows.CloseHandle(h) //nolint:errcheck // which deletes a marked file, but can't report failing to
-	// Checked before it is marked, so that no one is kept from opening a file that isn't empty, and again after, as until
-	// then, a stream can still be added to it by someone sharing deletion.
+	// Checked before it is marked, so that no one is kept from opening a file that isn't empty, and again after, as
+	// until then, a stream can still be added to it by someone sharing deletion.
 	empty, err := isEmptyFile(h)
 	if err != nil || !empty {
 		return err
@@ -379,8 +439,8 @@ func volumeName(path string) string {
 	return filepath.VolumeName(path)
 }
 
-// redirectors returns the NT names of \Device\Mup and of the devices of the network redirectors registered with it, such
-// as \Device\LanmanRedirector, each of which takes a UNC path, or only \Device\Mup if the registry can't be read.
+// redirectors returns the NT names of \Device\Mup and of the devices of the network redirectors registered with it,
+// such as \Device\LanmanRedirector, each of which takes a UNC path, or only \Device\Mup if the registry can't be read.
 var redirectors = sync.OnceValue(func() []string {
 	devices := []string{`\Device\Mup`}
 	order, err := registryString(`SYSTEM\CurrentControlSet\Control\NetworkProvider\Order`, "ProviderOrder")

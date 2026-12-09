@@ -10,8 +10,10 @@
 package xos_test
 
 import (
+	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -323,6 +325,17 @@ func TestCopy(t *testing.T) {
 	fi, err = os.Stat(dstFile)
 	c.NoError(err)
 	c.Equal(fs.FileMode(0o444), fi.Mode())
+
+	// A special file, such as a device or FIFO, is neither replaced as the destination, nor given the copy's mode.
+	if runtime.GOOS != xos.WindowsOS {
+		fifo := filepath.Join(tmpDir, "fifo")
+		c.NoError(exec.Command("mkfifo", fifo).Run())
+		c.NoError(os.Chmod(fifo, 0o644))
+		c.HasError(xos.Copy(srcFile, fifo))
+		fi, err = os.Lstat(fifo)
+		c.NoError(err)
+		c.Equal(fs.ModeNamedPipe|0o644, fi.Mode())
+	}
 }
 
 // TestCopyWithMaskClearingOwnerWrite verifies that a mask which strips the owner's write bit does not abort a copy
@@ -392,31 +405,81 @@ func TestCopyWithMaskClearingOwnerWrite(t *testing.T) {
 	c.Equal("file.txt", target)
 }
 
-// TestCopyUnreadableSourceLeavesDestination verifies that a file copy whose source can't be opened creates no
-// destination and leaves an existing one intact.
-func TestCopyUnreadableSourceLeavesDestination(t *testing.T) {
-	c := check.New(t)
-
-	tmpDir := t.TempDir()
-	srcFile := filepath.Join(tmpDir, "unreadable-src.txt")
-	c.NoError(os.WriteFile(srcFile, []byte("payload"), 0o644))
-	makeUnreadable(t, srcFile)
-
-	dstFile := filepath.Join(tmpDir, "dst.txt")
-	c.HasError(xos.Copy(srcFile, dstFile))
-	c.False(xos.FileExists(dstFile))
-
-	c.NoError(os.WriteFile(dstFile, []byte("existing content"), 0o644))
-	c.HasError(xos.Copy(srcFile, dstFile))
-	content, err := os.ReadFile(dstFile)
-	c.NoError(err)
-	c.Equal("existing content", string(content))
+// TestFailedCopyLeavesDestination verifies that a file copy that fails, as its source can't be opened or partway
+// through, creates no destination, and leaves an existing one intact, along with any symlink it is reached through.
+func TestFailedCopyLeavesDestination(t *testing.T) {
+	for _, failure := range []struct {
+		copy func(t *testing.T, src, dst string) error
+		name string
+	}{
+		{
+			name: "unreadable source",
+			copy: func(t *testing.T, src, dst string) error {
+				makeUnreadable(t, src)
+				return xos.Copy(src, dst)
+			},
+		},
+		{
+			name: "copy failing partway",
+			copy: func(t *testing.T, src, dst string) (err error) {
+				limit := fileSizeLimit(t)
+				if err = os.WriteFile(src, make([]byte, limit+1), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				limitFileSize(t, limit, func() { err = xos.Copy(src, dst) })
+				return err
+			},
+		},
+	} {
+		for _, dst := range []struct {
+			name     string
+			link     string // If not "", the destination is a symlink to this.
+			existing bool   // Whether what the destination leads to exists.
+		}{
+			{name: "missing destination"},
+			{name: "existing destination", existing: true},
+			{name: "symlink", link: "target.txt", existing: true},
+			{name: "dangling symlink", link: "target.txt"},
+		} {
+			t.Run(failure.name+" onto "+dst.name, func(t *testing.T) {
+				c := check.New(t)
+				dir := c.TempDir()
+				src := filepath.Join(dir, "src.txt")
+				c.NoError(os.WriteFile(src, []byte("payload"), 0o644))
+				dstFile := filepath.Join(dir, "dst.txt")
+				target := dstFile
+				if dst.link != "" {
+					symlinkOrSkip(t, dst.link, dstFile)
+					target = filepath.Join(dir, dst.link)
+				}
+				if dst.existing {
+					c.NoError(os.WriteFile(target, []byte("existing content"), 0o644))
+				}
+				c.HasError(failure.copy(t, src, dstFile))
+				if dst.link != "" {
+					link, err := os.Readlink(dstFile)
+					c.NoError(err, "the symlink must be left in place")
+					c.Equal(dst.link, link)
+				}
+				// Checked by length, as a partial copy is too long to show.
+				content, err := os.ReadFile(target)
+				if dst.existing {
+					c.NoError(err)
+					c.True(string(content) == "existing content", "it must be left intact, not %d bytes", len(content))
+				} else {
+					c.True(errors.Is(err, fs.ErrNotExist), "nothing may be created, not %d bytes: %v", len(content),
+						err)
+				}
+			})
+		}
+	}
 }
 
 // TestCopySymlinkReplacesDestinationAndCreatesParents verifies that copying a symlink overwrites an existing
 // destination other than one it resolves through, matching the overwrite behavior of the regular-file path and making
 // tree copies containing symlinks idempotent, that it leaves the destination in place if the link can't be created
-// there, and that it creates any missing parent directories of the destination.
+// there, that it needs no path longer than the destination's, nor to read the destination's directory, and that it
+// creates any missing parent directories of the destination.
 func TestCopySymlinkReplacesDestinationAndCreatesParents(t *testing.T) {
 	c := check.New(t)
 
@@ -488,6 +551,34 @@ func TestCopySymlinkReplacesDestinationAndCreatesParents(t *testing.T) {
 	c.NoError(err)
 	c.Equal(target, got)
 
+	// Destination's path is as long as the OS takes, with a short last name, leaving no room for a longer one.
+	if runtime.GOOS != xos.WindowsOS { // Windows has no such limit for os to work within
+		// Without symlinks, as macOS fails a path that would be too long with a symlink's target in place of its name.
+		var realDir string
+		realDir, err = filepath.EvalSymlinks(tmpDir)
+		c.NoError(err)
+		longDst := filepath.Join(realDir, longPath(maxPathLen(t)-len(realDir)-3), "a")
+		c.NoError(os.MkdirAll(filepath.Dir(longDst), 0o755))
+		c.NoError(xos.Copy(srcLink, longDst))
+		got, err = os.Readlink(longDst)
+		c.NoError(err)
+		c.Equal(target, got)
+	}
+
+	// Destination is in a drop box, a directory that can be written and searched, but not read.
+	if runtime.GOOS != xos.WindowsOS && os.Geteuid() != 0 { // root reads a directory whatever its permissions
+		dropBox := filepath.Join(tmpDir, "drop-box")
+		c.NoError(os.Mkdir(dropBox, 0o755))
+		c.NoError(os.Chmod(dropBox, 0o300))
+		// Registered after t.TempDir, so it runs before tmpDir is removed, which needs it.
+		t.Cleanup(func() { c.NoError(os.Chmod(dropBox, 0o755)) })
+		dropped := filepath.Join(dropBox, "dst-link")
+		c.NoError(xos.Copy(srcLink, dropped))
+		got, err = os.Readlink(dropped)
+		c.NoError(err)
+		c.Equal(target, got)
+	}
+
 	// Destination is the symlink itself.
 	c.NoError(xos.Copy(srcLink, srcLink))
 	got, err = os.Readlink(srcLink)
@@ -551,8 +642,8 @@ func TestCopySymlinkResolvesTargetAsOSDoes(t *testing.T) {
 		linkInfo, linkErr := os.Stat(link)
 		dstInfo, err := os.Stat(dst)
 		c.NoError(err, target)
-		c.Equal(through, linkErr == nil && os.SameFile(linkInfo, dstInfo), "%s: whether the OS resolves link to dst.txt",
-			target)
+		c.Equal(through, linkErr == nil && os.SameFile(linkInfo, dstInfo),
+			"%s: whether the OS resolves link to dst.txt", target)
 		err = xos.Copy(link, dst)
 		if through {
 			c.HasError(err, target)
@@ -635,6 +726,39 @@ func TestCopySymlinkLeadsWhereSymlinkDoes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// maxPathLen returns the length of the longest path a POSIX OS takes, one less than its PATH_MAX, found by looking up
+// runs of separators, each of which names the root.
+func maxPathLen(t *testing.T) int {
+	t.Helper()
+	ok, tooLong := 1, 1<<16
+	if _, err := os.Lstat(strings.Repeat("/", tooLong)); err == nil {
+		t.Fatal("no limit on the length of a path found")
+	}
+	for tooLong-ok > 1 {
+		n := (ok + tooLong) / 2
+		if _, err := os.Lstat(strings.Repeat("/", n)); err == nil {
+			ok = n
+		} else {
+			tooLong = n
+		}
+	}
+	return ok
+}
+
+// longPath returns a relative path n bytes long, n > 0, of names short enough for any file system.
+func longPath(n int) string {
+	var names []string
+	for n > 0 {
+		k := min(n, 200)
+		if n-k == 1 {
+			k-- // to leave room for a separator and a name after it
+		}
+		names = append(names, strings.Repeat("x", k))
+		n -= k + 1
+	}
+	return filepath.Join(names...)
 }
 
 // symlinkOrSkip creates a symlink or, if it cannot, skips the test. On Windows it fails the test instead, so that CI

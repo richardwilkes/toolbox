@@ -103,9 +103,11 @@ func Copy(src, dst string) error {
 // CopyWithMask copies src to dst, masking the permission bits of everything it creates with mask. src may be a
 // directory, regular file, or symlink. It is an error to copy a special file, such as a device or FIFO, a Windows
 // junction, or a Windows symlink whose relative target Windows can only create as absolute, such as one starting with
-// two separators, or whose absolute target isn't an NT path; a directory into its own subtree; a subdirectory or nested
-// file onto a symlink or junction already in the destination; or a symlink onto anything it resolves through, such as
-// its target. A destination file that is already the source file is left untouched.
+// two separators, or whose absolute target isn't an NT path; a directory into its own subtree; a file onto a special
+// file; a subdirectory or nested file onto a symlink or junction already in the destination; or a symlink onto anything
+// it resolves through, such as its target. A file is copied under a temporary name beside the destination, then renamed
+// over it, so a destination file is left as it was if the copy fails, and one that is already the source file is left
+// untouched.
 func CopyWithMask(src, dst string, mask fs.FileMode) error {
 	info, err := os.Lstat(src)
 	if err != nil {
@@ -167,7 +169,7 @@ func generalCopy(src, dst string, srcInfo fs.FileInfo, mask fs.FileMode) error {
 }
 
 func fileCopy(src, dst string, srcMode, mask fs.FileMode) (err error) {
-	// dst is truncated when opened, which would leave nothing to copy if it is src itself.
+	// A dst that is src is left untouched, rather than replaced by a copy of itself.
 	if dstInfo, statErr := os.Stat(dst); statErr == nil {
 		var srcInfo os.FileInfo
 		if srcInfo, err = os.Stat(src); err != nil {
@@ -177,7 +179,7 @@ func fileCopy(src, dst string, srcMode, mask fs.FileMode) (err error) {
 			return nil
 		}
 	}
-	// Open src first, so dst is left as it is if src can't be opened.
+	// Open src first, so nothing is created if it can't be.
 	var s *os.File
 	if s, err = os.Open(src); err != nil {
 		return errs.Wrap(err)
@@ -186,31 +188,28 @@ func fileCopy(src, dst string, srcMode, mask fs.FileMode) (err error) {
 	if err = mkdirParents(dst, mask); err != nil {
 		return err
 	}
-	var f *os.File
-	if f, err = os.OpenFile(dst, os.O_RDWR|os.O_CREATE|os.O_TRUNC, (srcMode&mask)|0o200); err != nil {
+	// The copy is written beside dst, with owner write added so it can be, then renamed over it.
+	mode := srcMode & mask
+	var f *SafeFile
+	if f, err = CreateSafeFileWithMode(dst, mode|0o200); err != nil {
 		return errs.Wrap(err)
 	}
-	// Registered before the defer below, so it runs after that has closed f: on failure, remove the destination rather
-	// than leave a truncated, empty, or incorrectly-permissioned file behind.
-	defer func() {
-		if err != nil {
-			_ = os.Remove(dst) //nolint:errcheck // best-effort cleanup; the original error is what matters
-		}
-	}()
 	defer func() {
 		if closeErr := f.Close(); closeErr != nil && err == nil {
 			err = errs.Wrap(closeErr)
 		}
-		if err == nil {
-			if (srcMode&mask)|0o200 != srcMode&mask {
-				err = chmodIfSupported(dst, srcMode&mask)
-			}
-		}
 	}()
 	if _, err = io.Copy(f, s); err != nil {
-		err = errs.Wrap(err)
+		return errs.Wrap(err)
 	}
-	return err
+	return f.commit(func() error {
+		// Without the owner write added, the copy gets the masked mode even over an existing dst, whose mode it
+		// otherwise keeps, as Commit does.
+		if mode|0o200 != mode {
+			return f.chmod(mode)
+		}
+		return f.keepMode()
+	})
 }
 
 func dirCopy(srcDir, dstDir string, srcMode, mask fs.FileMode) (err error) {
@@ -286,15 +285,21 @@ func linkCopy(src, dst string, srcInfo fs.FileInfo, mask fs.FileMode) error {
 	for i > len(filepath.VolumeName(dst)) && !os.IsPathSeparator(dst[i-1]) {
 		i--
 	}
-	tmp := dst[:i] + "link" + rand.Text()
-	if err = symlink(s, tmp, srcInfo); err != nil {
+	var dir dirHandle
+	if dir, err = openDir(dst[:i]); err != nil {
 		return errs.Wrap(err)
 	}
-	if err = os.Remove(dst); err == nil || os.IsNotExist(err) {
-		err = os.Rename(tmp, dst)
+	defer xio.CloseIgnoringErrors(dir)
+	name := dst[i:]
+	tmp := "link" + rand.Text()
+	if err = dir.symlink(s, tmp, srcInfo); err != nil {
+		return errs.Wrap(err)
+	}
+	if err = dir.Remove(name); err == nil || os.IsNotExist(err) {
+		err = dir.Rename(tmp, name)
 	}
 	if err != nil {
-		_ = os.Remove(tmp) //nolint:errcheck // best-effort cleanup; the original error is what matters
+		_ = dir.Remove(tmp) //nolint:errcheck // best-effort cleanup; the original error is what matters
 		return errs.Wrap(err)
 	}
 	return nil

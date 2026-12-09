@@ -23,8 +23,8 @@ import (
 )
 
 var (
-	// ExitRecoveryHandler receives, as an error, any panic raised by an exit function run by Exit. If nil (the default),
-	// the panic is logged.
+	// ExitRecoveryHandler receives, as an error, any panic raised by an exit function run by Exit. If nil (the
+	// default), the panic is logged.
 	ExitRecoveryHandler func(err error)
 	// ExitCodeForSIGINT is the exit code passed to Exit when SIGINT (Ctrl+C) arrives before any SIGTERM. Defaults to 1.
 	ExitCodeForSIGINT = 1

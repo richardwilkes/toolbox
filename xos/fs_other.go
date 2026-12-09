@@ -16,7 +16,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
+
+	"github.com/richardwilkes/toolbox/v2/errs"
 )
 
 // isCrossDevice reports whether err is from a rename that failed because it would cross filesystems.
@@ -47,11 +50,6 @@ func cutStream(string) (file, stream string, found bool) {
 	return "", "", false
 }
 
-// rename is os.Rename, as only Windows has streams of a file, which a file can't be renamed onto.
-func rename(from, to string) error {
-	return os.Rename(from, to)
-}
-
 // removeIfEmpty leaves path in place, as only on Windows does a SafeFile create a file, for a stream of it, to remove.
 func removeIfEmpty(string) error {
 	return nil
@@ -62,9 +60,51 @@ func readSymlink(path string) (string, error) {
 	return os.Readlink(path)
 }
 
-// symlink is os.Symlink, as only Windows makes a symlink to a directory differently from one to a file.
-func symlink(oldname, newname string, _ fs.FileInfo) error {
-	return os.Symlink(oldname, newname)
+// openDir opens the directory at path, or the working directory if path is "".
+func openDir(path string) (dirHandle, error) {
+	return dirHandle{}.openDir(path)
+}
+
+// openTarget opens the directory holding the file that opening filename to write to it, creating the file if need be,
+// leads to, and returns the file's name in it: filename's last name or, if that is a symlink, its target's, and so on.
+// Unlike walkPath, it leaves the directories in each path for the OS to follow, from the directory holding the symlink
+// for a relative target, rather than making the path absolute and replacing each symlink in it with its target, any of
+// which can make it too long for the OS.
+func openTarget(filename string) (dir dirHandle, name string, err error) {
+	path := filename
+	for links := 0; ; links++ {
+		i := strings.LastIndexByte(path, '/') + 1
+		// dir is the working directory at first, and after that the one holding the symlink, in which a target with no
+		// directory in it names a file.
+		if links == 0 || i > 0 {
+			next, openErr := dir.openDir(path[:i])
+			_ = dir.Close() //nolint:errcheck // nothing was made in it
+			if openErr != nil {
+				return dirHandle{}, "", errs.Wrap(openErr)
+			}
+			dir = next
+		}
+		name = path[i:]
+		switch {
+		case name == "" || name == "." || name == "..": // from a symlink's target
+			err = &fs.PathError{Op: openOp, Path: filename, Err: syscall.EISDIR}
+		case links > 255:
+			err = errs.Newf("too many symlinks in %s", filename)
+		default:
+			var fi fs.FileInfo
+			if fi, err = dir.Lstat(name); errors.Is(err, fs.ErrNotExist) ||
+				(err == nil && fi.Mode()&fs.ModeSymlink == 0) {
+				return dir, name, nil
+			}
+			if err == nil {
+				path, err = dir.Readlink(name)
+			}
+		}
+		if err != nil {
+			_ = dir.Close() //nolint:errcheck // nothing was made in it
+			return dirHandle{}, "", errs.Wrap(err)
+		}
+	}
 }
 
 // isJunction returns false, as only Windows has junctions.
