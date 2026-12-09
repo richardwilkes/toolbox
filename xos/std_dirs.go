@@ -68,7 +68,7 @@ func AppDataDir(withAppIdentifier bool) string {
 			dir = filepath.Join(HomeDir(), "AppData", "Local")
 		}
 	default:
-		if dir = os.Getenv("XDG_DATA_HOME"); dir == "" {
+		if dir = os.Getenv("XDG_DATA_HOME"); !filepath.IsAbs(dir) {
 			dir = filepath.Join(HomeDir(), ".local", "share")
 		}
 	}
@@ -114,6 +114,7 @@ func FontDirs() []string {
 		}
 	case LinuxOS:
 		return []string{
+			filepath.Join(AppDataDir(false), "fonts"),
 			filepath.Join(HomeDir(), ".fonts"),
 			"/usr/local/share/fonts",
 			"/usr/share/fonts",
