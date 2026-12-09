@@ -22,15 +22,15 @@ import (
 )
 
 func ExampleError() {
-	var bad *int
+	var empty []int
 	func() int {
 		defer xos.PanicRecovery(func(err error) { fmt.Println(err) })
-		return *bad // trigger a panic due to a nil pointer dereference
+		return empty[0] // trigger a panic due to an index out of range
 	}()
 	// Output: recovered from panic
 	//     [github.com/richardwilkes/toolbox/v2/errs_test.ExampleError.func1] errs/errors_test.go:28
 	//     [github.com/richardwilkes/toolbox/v2/errs_test.ExampleError] errs/errors_test.go:29
-	//   Caused by: runtime error: invalid memory address or nil pointer dereference
+	//   Caused by: runtime error: index out of range [0] with length 0
 }
 
 func TestDetail(t *testing.T) {

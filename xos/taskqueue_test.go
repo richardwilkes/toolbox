@@ -154,7 +154,7 @@ func TestShutdownIdempotent(t *testing.T) {
 	})
 }
 
+// boom panics without faulting, as the exception frame Windows pushes for a fault can overrun a goroutine's stack.
 func boom() {
-	var bad *int
-	*bad = 1 //nolint:govet // Yes, this is an intentional store to a nil pointer
+	panic("boom")
 }
