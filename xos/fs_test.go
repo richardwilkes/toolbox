@@ -610,12 +610,12 @@ func TestCopySymlinkLeadsWhereSymlinkDoes(t *testing.T) {
 			if tc.want != "" {
 				c.NoError(os.WriteFile(filepath.Join(dir, filepath.FromSlash(tc.want)), nil, 0o644))
 			}
-			link := filepath.Join(dir, "link.txt")
 			replacer := strings.NewReplacer("{dir}", dir, "{device-dir}", ntDevicePath(t, dir))
 			printName := tc.printName
 			if printName == "" {
 				printName = tc.target
 			}
+			link := filepath.Join(dir, "link.txt")
 			createSymlink(t, link, replacer.Replace(tc.target), replacer.Replace(printName), tc.relative)
 			linkCopy := filepath.Join(dir, "copy.txt")
 			c.NoError(xos.Copy(link, linkCopy))

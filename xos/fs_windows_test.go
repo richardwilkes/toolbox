@@ -124,42 +124,41 @@ func setReparsePoint(t *testing.T, link string, tag, flags uint32, target, print
 	for i, u := range append(name, display...) {
 		le.PutUint16(buf[start+2*i:], u)
 	}
-	linkName, err := windows.UTF16PtrFromString(link)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, err := windows.CreateFile(linkName, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer windows.CloseHandle(h) //nolint:errcheck // the reparse point is set, or the test has failed, by now
-	var n uint32
-	if err = windows.DeviceIoControl(h, windows.FSCTL_SET_REPARSE_POINT, &buf[0], uint32(len(buf)), nil, 0, &n,
-		nil); err != nil {
+	if err = setReparseData(link, buf); err != nil {
 		t.Fatalf("reparse point with substitute name %s could not be set at %s: %v", target, link, err)
 	}
 }
 
-// makeUnreadable keeps the file at path from being opened for reading until the test ends by holding it open without
-// sharing, and fails the test if it still can be. A DACL denying the access wouldn't do, as an elevated process, such
-// as one on a CI runner, may be exempt from it.
-func makeUnreadable(t *testing.T, path string) {
-	t.Helper()
+// setReparseData makes path, a file or an empty directory, a reparse point holding data, a whole reparse data buffer.
+func setReparseData(path string, data []byte) error {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	h, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING,
-		windows.FILE_ATTRIBUTE_NORMAL, 0)
+	h, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	t.Cleanup(func() {
-		windows.CloseHandle(h) //nolint:errcheck // nothing was written, so there is nothing to lose
-	})
-	var f *os.File
-	if f, err = os.Open(path); err == nil {
+	defer windows.CloseHandle(h) //nolint:errcheck // the reparse point is set, or the call has failed, by now
+	var n uint32
+	return windows.DeviceIoControl(h, windows.FSCTL_SET_REPARSE_POINT, &data[0], uint32(len(data)), nil, 0, &n, nil)
+}
+
+// makeUnreadable keeps the file at path from being opened by making it a reparse point with a tag that nothing handles,
+// and fails the test if it still can be. Neither a DACL denying the access nor holding the file open without sharing
+// would do, as neither keeps os.Open from opening the file on a CI runner.
+func makeUnreadable(t *testing.T, path string) {
+	t.Helper()
+	// A REPARSE_GUID_DATA_BUFFER, as a tag that isn't Microsoft's needs: the tag, the length of the data after the
+	// 24-byte header, here none, and from offset 8, the GUID of the tag's owner, here arbitrary.
+	buf := make([]byte, 24)
+	binary.LittleEndian.PutUint32(buf, 0x7abc)
+	copy(buf[8:], "xos.makeUnreadab")
+	if err := setReparseData(path, buf); err != nil {
+		t.Fatalf("reparse point could not be set at %s: %v", path, err)
+	}
+	if f, err := os.Open(path); err == nil {
 		f.Close() //nolint:errcheck // nothing was written, so there is nothing to lose
 		t.Fatalf("%s is still readable", path)
 	}
