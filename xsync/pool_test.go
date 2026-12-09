@@ -10,6 +10,7 @@
 package xsync_test
 
 import (
+	"io"
 	"runtime/debug"
 	"testing"
 
@@ -33,6 +34,9 @@ func TestEmptyPoolCallsNew(t *testing.T) {
 	c.Equal(1, p.Get())
 	c.Equal(2, p.Get())
 	c.Equal(2, i, "Should be the number of times Get was called")
+
+	r := xsync.NewPool(func() io.Reader { return nil })
+	c.NotPanics(func() { c.Nil(r.Get()) }, "A nil interface from the new function should be returned as-is")
 }
 
 func TestPoolPutGet(t *testing.T) {

@@ -32,5 +32,10 @@ func (t *Pool[T]) Put(x T) {
 
 // Get returns a value from the pool.
 func (t *Pool[T]) Get() T {
-	return t.internalPool.Get().(T) //nolint:errcheck // We know the type is correct
+	// Only values of type T enter the pool, so the assertion fails only when T is an interface and the value is nil.
+	if v, ok := t.internalPool.Get().(T); ok {
+		return v
+	}
+	var zero T
+	return zero
 }
