@@ -10,7 +10,10 @@
 package xtime_test
 
 import (
+	"errors"
+	"fmt"
 	"math"
+	"strconv"
 	"testing"
 	"time"
 
@@ -68,6 +71,28 @@ func TestParseDuration(t *testing.T) {
 
 	_, err = xtime.ParseDuration("0:0:0.001.002")
 	c.HasError(err)
+
+	// Errors name the rejected input and carry any strconv cause.
+	for _, tc := range []struct {
+		cause error
+		in    string
+	}{
+		{in: "0:00"},
+		{in: "x:00:00", cause: strconv.ErrSyntax},
+		{in: "-1:00:00"},
+		{in: "0:x:00", cause: strconv.ErrSyntax},
+		{in: "1:00:xx", cause: strconv.ErrSyntax},
+		{in: "0:00:00.x"},
+		{in: "0:00:00.0.0"},
+		{in: "2562047:47:17"},
+	} {
+		_, err = xtime.ParseDuration(tc.in)
+		c.HasError(err, tc.in)
+		c.Contains(fmt.Sprintf("%s", err), strconv.Quote(tc.in), tc.in)
+		if tc.cause != nil {
+			c.True(errors.Is(err, tc.cause), "error for %s does not wrap %v", tc.in, tc.cause)
+		}
+	}
 }
 
 func TestParseDurationOverflow(t *testing.T) {

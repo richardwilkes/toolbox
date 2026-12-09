@@ -14,8 +14,12 @@ import (
 	"time"
 )
 
-// Sleep sleeps for 'd' or until 'ctx' is done, in which case ctx.Err() is returned.
+// Sleep sleeps for 'd' or until 'ctx' is done, in which case ctx.Err() is returned. If 'ctx' is already done,
+// ctx.Err() is returned even when 'd' <= 0.
 func Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {

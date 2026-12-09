@@ -25,31 +25,32 @@ import (
 func ParseDuration(duration string) (time.Duration, error) {
 	parts := strings.Split(strings.TrimSpace(duration), ":")
 	if len(parts) != 3 {
-		return 0, errs.New("Invalid format")
+		return 0, errs.Newf("Invalid format in duration %q", duration)
 	}
 	hours, err := strconv.Atoi(parts[0])
 	if err != nil || hours < 0 {
-		return 0, errs.New("Invalid hour format")
+		return 0, errs.NewWithCausef(err, "Invalid hour format in duration %q", duration)
 	}
 	minutes, err := strconv.Atoi(parts[1])
 	if err != nil || minutes < 0 {
-		return 0, errs.New("Invalid minute format")
+		return 0, errs.NewWithCausef(err, "Invalid minute format in duration %q", duration)
 	}
 	parts = strings.Split(parts[2], ".")
 	var seconds int
 	var nanos int
 	switch len(parts) {
 	case 2:
-		if nanos, err = parseFractionalSeconds(parts[1]); err != nil {
-			return 0, err
+		var ok bool
+		if nanos, ok = parseFractionalSeconds(parts[1]); !ok {
+			return 0, errs.Newf("Invalid fractional second format in duration %q", duration)
 		}
 		fallthrough
 	case 1:
 		if seconds, err = strconv.Atoi(parts[0]); err != nil || seconds < 0 {
-			return 0, errs.New("Invalid second format")
+			return 0, errs.NewWithCausef(err, "Invalid second format in duration %q", duration)
 		}
 	default:
-		return 0, errs.New("Invalid second format: too many decimal points")
+		return 0, errs.Newf("Invalid second format in duration %q: too many decimal points", duration)
 	}
 	total := time.Duration(0)
 	var ok bool
@@ -63,7 +64,7 @@ func ParseDuration(duration string) (time.Duration, error) {
 		{count: nanos, unit: time.Nanosecond},
 	} {
 		if total, ok = addDurationComponent(total, component.count, component.unit); !ok {
-			return 0, errs.New("Duration out of range")
+			return 0, errs.Newf("Duration %q out of range", duration)
 		}
 	}
 	return total, nil
@@ -84,14 +85,15 @@ func addDurationComponent(sum time.Duration, count int, unit time.Duration) (tim
 }
 
 // parseFractionalSeconds converts the digits following the decimal point of the seconds field into nanoseconds: "5"
-// yields 500ms and "05" yields 50ms. Only digits are accepted, and any beyond the ninth are truncated.
-func parseFractionalSeconds(frac string) (int, error) {
+// yields 500ms and "05" yields 50ms. Only digits are accepted, and any beyond the ninth are truncated. Returns false if
+// frac is empty or contains a non-digit.
+func parseFractionalSeconds(frac string) (int, bool) {
 	if frac == "" {
-		return 0, errs.New("Invalid fractional second format")
+		return 0, false
 	}
 	for _, r := range frac {
 		if r < '0' || r > '9' {
-			return 0, errs.New("Invalid fractional second format")
+			return 0, false
 		}
 	}
 	const nanoDigits = 9
@@ -102,9 +104,9 @@ func parseFractionalSeconds(frac string) (int, error) {
 	}
 	nanos, err := strconv.Atoi(frac)
 	if err != nil {
-		return 0, errs.New("Invalid fractional second format")
+		return 0, false
 	}
-	return nanos, nil
+	return nanos, true
 }
 
 // FormatDuration formats the duration as "0:00:00", or "0:00:00.000" if 'includeMillis' is true. Negative durations

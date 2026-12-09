@@ -47,6 +47,7 @@ func TestSleepInterruptedByContext(t *testing.T) {
 		d          time.Duration
 		minElapsed time.Duration
 		maxElapsed time.Duration
+		repeat     int
 	}{
 		{
 			wantErr: context.Canceled,
@@ -90,14 +91,27 @@ func TestSleepInterruptedByContext(t *testing.T) {
 			d:          50 * time.Millisecond,
 			maxElapsed: 10 * time.Millisecond,
 		},
+		{
+			wantErr: context.Canceled,
+			newCtx: func() (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				return ctx, cancel
+			},
+			name:       "already canceled with zero duration",
+			maxElapsed: 10 * time.Millisecond,
+			repeat:     100, // A ready timer would win the select about half the time
+		},
 	} {
-		start := time.Now()
-		ctx, cancel := tc.newCtx()
-		err := xtime.Sleep(ctx, tc.d)
-		elapsed := time.Since(start)
-		cancel()
-		c.Equal(tc.wantErr, err, tc.name)
-		c.True(elapsed >= tc.minElapsed && elapsed < tc.maxElapsed, "%s: took %v, expected [%v, %v)", tc.name,
-			elapsed, tc.minElapsed, tc.maxElapsed)
+		for range max(tc.repeat, 1) {
+			start := time.Now()
+			ctx, cancel := tc.newCtx()
+			err := xtime.Sleep(ctx, tc.d)
+			elapsed := time.Since(start)
+			cancel()
+			c.Equal(tc.wantErr, err, tc.name)
+			c.True(elapsed >= tc.minElapsed && elapsed < tc.maxElapsed, "%s: took %v, expected [%v, %v)", tc.name,
+				elapsed, tc.minElapsed, tc.maxElapsed)
+		}
 	}
 }
