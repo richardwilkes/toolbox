@@ -101,10 +101,11 @@ func Copy(src, dst string) error {
 }
 
 // CopyWithMask copies src to dst, masking the permission bits of everything it creates with mask. src may be a
-// directory, regular file, or symlink. It is an error to copy a special file, such as a device or FIFO, or a Windows
-// junction; a directory into its own subtree; a subdirectory or nested file onto a symlink or junction already in the
-// destination; or a symlink onto anything it resolves through, such as its target. A destination file that is already
-// the source file is left untouched.
+// directory, regular file, or symlink. It is an error to copy a special file, such as a device or FIFO, a Windows
+// junction, or a Windows symlink whose relative target Windows can only create as absolute, such as one starting with
+// two separators, or whose absolute target isn't an NT path; a directory into its own subtree; a subdirectory or nested
+// file onto a symlink or junction already in the destination; or a symlink onto anything it resolves through, such as
+// its target. A destination file that is already the source file is left untouched.
 func CopyWithMask(src, dst string, mask fs.FileMode) error {
 	info, err := os.Lstat(src)
 	if err != nil {
@@ -142,9 +143,18 @@ func isBeneath(path string, dirInfo fs.FileInfo) (bool, error) {
 }
 
 func generalCopy(src, dst string, srcInfo fs.FileInfo, mask fs.FileMode) error {
+	// A junction can't be read as a file, as it is a directory, and os has no way to create one. This comes first, as
+	// with GODEBUG winsymlink=0, Lstat reports a junction as a symlink.
+	junction, err := isJunction(src, srcInfo)
+	if err != nil {
+		return errs.Wrap(err)
+	}
+	if junction {
+		return errs.Newf("cannot copy junction %s", src)
+	}
 	srcMode := srcInfo.Mode()
 	if srcMode&os.ModeSymlink != 0 {
-		return linkCopy(src, dst, mask)
+		return linkCopy(src, dst, srcInfo, mask)
 	}
 	if srcMode.IsDir() {
 		return dirCopy(src, dst, srcMode, mask)
@@ -152,10 +162,6 @@ func generalCopy(src, dst string, srcInfo fs.FileInfo, mask fs.FileMode) error {
 	// Reading these may block forever (FIFO), never end (device), or be impossible (socket).
 	if srcMode&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice) != 0 {
 		return errs.Newf("cannot copy special file %s", src)
-	}
-	// Nor can a junction be read as a file, as it is a directory, and os has no way to create one.
-	if isJunction(srcInfo) {
-		return errs.Newf("cannot copy junction %s", src)
 	}
 	return fileCopy(src, dst, srcMode, mask)
 }
@@ -236,9 +242,16 @@ func dirCopy(srcDir, dstDir string, srcMode, mask fs.FileMode) (err error) {
 		// Unlike the top-level destination, a link here wasn't chosen by the caller and could lead anywhere, even into
 		// the source, overwriting its files or copying a directory into its own subtree without end.
 		if fi.Mode()&os.ModeSymlink == 0 {
-			if dstInfo, dstErr := os.Lstat(dst); dstErr == nil &&
-				(dstInfo.Mode()&os.ModeSymlink != 0 || isJunction(dstInfo)) {
-				return errs.Newf("cannot copy %s onto link %s", src, dst)
+			if dstInfo, dstErr := os.Lstat(dst); dstErr == nil {
+				link := dstInfo.Mode()&os.ModeSymlink != 0
+				if !link {
+					if link, err = isJunction(dst, dstInfo); err != nil {
+						return errs.Wrap(err)
+					}
+				}
+				if link {
+					return errs.Newf("cannot copy %s onto link %s", src, dst)
+				}
 			}
 		}
 		if err = generalCopy(src, dst, fi, mask); err != nil {
@@ -248,17 +261,17 @@ func dirCopy(srcDir, dstDir string, srcMode, mask fs.FileMode) (err error) {
 	return nil
 }
 
-func linkCopy(src, dst string, mask fs.FileMode) error {
-	s, err := os.Readlink(src)
+func linkCopy(src, dst string, srcInfo fs.FileInfo, mask fs.FileMode) error {
+	s, err := readSymlink(src)
 	if err != nil {
 		return errs.Wrap(err)
 	}
 	if dstInfo, dstErr := os.Lstat(dst); dstErr == nil {
-		var srcInfo os.FileInfo
-		if srcInfo, err = os.Lstat(src); err != nil {
+		var linkInfo os.FileInfo
+		if linkInfo, err = os.Lstat(src); err != nil {
 			return errs.Wrap(err)
 		}
-		if !os.SameFile(srcInfo, dstInfo) && resolvesThrough(src, dstInfo) {
+		if !os.SameFile(linkInfo, dstInfo) && resolvesThrough(src, dstInfo) {
 			return errs.Newf("cannot copy symlink %s onto %s, which it resolves through", src, dst)
 		}
 	}
@@ -274,7 +287,7 @@ func linkCopy(src, dst string, mask fs.FileMode) error {
 		i--
 	}
 	tmp := dst[:i] + "link" + rand.Text()
-	if err = os.Symlink(s, tmp); err != nil {
+	if err = symlink(s, tmp, srcInfo); err != nil {
 		return errs.Wrap(err)
 	}
 	if err = os.Remove(dst); err == nil || os.IsNotExist(err) {
@@ -300,16 +313,19 @@ func resolvesThrough(path string, info fs.FileInfo) bool {
 
 // walkPath follows path as the OS does, resolving its symlinks to the targets readLink gives, and applying each ".." to
 // the directory reached so far rather than lexically, which differ when a symlink precedes it. Windows, though, removes
-// ".." elements lexically, from path and from each relative symlink target, before following any symlink in them,
-// failing if one in a target leads above the volume root. It also applies a relative symlink target beneath a junction
-// to the path through the junction rather than to where the junction leads, which it finds by walking the junction's
-// target as a path of its own. If mkdirs is true, anything not found is taken to be a directory still to be created;
-// otherwise, the walk fails, as the OS would, when more of the path follows anything not found or known not to be a
-// directory. visit, if not nil, is called with what is found at each step, links included, the steps through each
-// junction's target too, or with nil if nothing is found, and stops the walk by returning true. Otherwise, the
-// absolute, symlink-free path that path leads to is returned, both named, with any junction in it left for the OS to
-// follow, and resolved, with every junction replaced by where it leads. On Windows, the walk is in the \\?\ form
-// absPath gives, which keeps Win32 from stripping a trailing dot or space from the last name of each path looked up.
+// ".." elements lexically, from path, unless it is in the \\?\ or \??\ form, which fails with one, and from each
+// relative symlink target, before following any symlink in them, failing if one in a target leads above the volume
+// root. It also applies a relative symlink target beneath a junction to the path through the junction rather than to
+// where the junction leads, which it finds by walking the junction's target as a path of its own. It follows a link
+// named with a stream suffix, such as "link.txt:s", by adding the suffix to the link's target. If mkdirs is true,
+// anything not found is taken to be a directory still to be created; otherwise, the walk fails, as the OS would, when
+// more of the path follows anything not found or known not to be a directory. visit, if not nil, is called with what is
+// found at each step, links included, the steps through each junction's target too, the file itself for a last name
+// with a stream suffix, or with nil if nothing is found, and stops the walk by returning true. Otherwise, the absolute,
+// symlink-free path that path leads to is returned, both named, with any junction in it left for the OS to follow,
+// except one with a stream suffix, and resolved, with every junction replaced by where it leads. On Windows, the walk
+// is in the \\?\ form absPath gives, which keeps Win32 from stripping a trailing dot or space from the last name of
+// each path looked up.
 func walkPath(path string, mkdirs bool, visit func(fs.FileInfo) bool) (named, resolved string, err error) {
 	abs, err := absPath(path)
 	if err != nil {
@@ -350,13 +366,20 @@ func (w *pathWalker) walk(abs string) (named, resolved string, err error) {
 				done = done[:max(strings.LastIndex(done, sep), len(vol)+1)]
 				resolved, parents = parents[len(parents)-1], parents[:len(parents)-1]
 			} else if runtime.GOOS == WindowsOS {
-				// This ".." is from a relative link target, as absPath removed those in path.
+				// This ".." is from a relative link target, as absPath leaves none in path.
 				return "", "", errs.Newf("a symlink in %s leads above the volume root", w.path)
 			}
 			continue
 		}
 		p := filepath.Join(done, name)
-		fi, lstatErr := os.Lstat(p)
+		// Windows adds the stream suffix of a link's name to its target, so the last name is looked up without it, and
+		// as given only if it isn't a link. A name before it leads on only if it picks a directory's index stream,
+		// which Lstat reports as the directory or link itself.
+		file, stream, hasStream := cutStream(p)
+		if !hasStream || rest != "" {
+			file, hasStream = p, false
+		}
+		fi, lstatErr := os.Lstat(file)
 		if lstatErr != nil {
 			fi = nil
 		}
@@ -367,7 +390,7 @@ func (w *pathWalker) walk(abs string) (named, resolved string, err error) {
 		var target string
 		var isLink, junction bool
 		if fi != nil {
-			if target, isLink, junction, err = readLink(p, fi); err != nil {
+			if target, isLink, junction, err = readLink(file, fi); err != nil {
 				return "", "", errs.Wrap(err)
 			}
 		}
@@ -388,13 +411,22 @@ func (w *pathWalker) walk(abs string) (named, resolved string, err error) {
 		if w.links > 255 {
 			return "", "", errs.Newf("too many symlinks in %s", w.path)
 		}
+		if hasStream {
+			target += ":" + stream
+		}
 		if junction {
 			// Windows applies a relative symlink target beneath the junction to the path through it, so done goes on
-			// through the junction's name, and only resolved from where its target leads.
+			// through the junction's name, and only resolved from where its target leads. A stream of the junction is
+			// named where it leads instead, as Windows opens one of the junction's own when not following links, and
+			// fails to open it with FILE_FLAG_BACKUP_SEMANTICS.
 			parents = append(parents, resolved)
-			done = p
-			if _, resolved, err = w.walk(target); err != nil || w.stopped {
+			var through string
+			if through, resolved, err = w.walk(target); err != nil || w.stopped {
 				return "", "", err
+			}
+			done = p
+			if hasStream {
+				done = through
 			}
 			continue
 		}

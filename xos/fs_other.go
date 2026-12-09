@@ -42,9 +42,34 @@ func volumeName(path string) string {
 	return filepath.VolumeName(path)
 }
 
+// cutStream returns false, as only Windows has streams of a file picked by a ":" in its name.
+func cutStream(string) (file, stream string, found bool) {
+	return "", "", false
+}
+
+// rename is os.Rename, as only Windows has streams of a file, which a file can't be renamed onto.
+func rename(from, to string) error {
+	return os.Rename(from, to)
+}
+
+// removeIfEmpty leaves path in place, as only on Windows does a SafeFile create a file, for a stream of it, to remove.
+func removeIfEmpty(string) error {
+	return nil
+}
+
+// readSymlink is os.Readlink, as only on Windows does it normalize the target it reads.
+func readSymlink(path string) (string, error) {
+	return os.Readlink(path)
+}
+
+// symlink is os.Symlink, as only Windows makes a symlink to a directory differently from one to a file.
+func symlink(oldname, newname string, _ fs.FileInfo) error {
+	return os.Symlink(oldname, newname)
+}
+
 // isJunction returns false, as only Windows has junctions.
-func isJunction(fs.FileInfo) bool {
-	return false
+func isJunction(string, fs.FileInfo) (bool, error) {
+	return false, nil
 }
 
 // readLink returns the target of the symlink at path, which fi describes, or false if it is not one. It never reports a

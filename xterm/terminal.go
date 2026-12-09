@@ -46,12 +46,15 @@ func Size(w io.Writer) (columns, rows int) {
 
 // DetectKind returns the Kind of terminal 'w' refers to, or Dumb if 'w' is not a terminal.
 func DetectKind(w io.Writer) Kind {
-	if IsTerminal(w) {
+	if a, ok := w.(*AnsiWriter); ok {
+		return DetectKind(a.w)
+	}
+	if f, ok := w.(*os.File); ok && IsTerminal(f) {
 		envTerm := os.Getenv("TERM")
 		if envTerm == "dumb" {
 			return Dumb
 		}
-		if !enableColor() {
+		if !enableColor(f.Fd()) {
 			return Dumb
 		}
 		return colorSupport(envTerm)

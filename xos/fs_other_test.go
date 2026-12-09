@@ -23,9 +23,16 @@ func createJunction(t *testing.T, _, _ string) {
 }
 
 // createSymlink fails the test, as only Windows has reparse data.
-func createSymlink(t *testing.T, _, _ string, _ bool) {
+func createSymlink(t *testing.T, _, _, _ string, _ bool) {
 	t.Helper()
 	t.Fatal("raw symlinks are Windows only")
+}
+
+// readPrintName fails the test, as only Windows has reparse data.
+func readPrintName(t *testing.T, _ string) string {
+	t.Helper()
+	t.Fatal("print names are Windows only")
+	return ""
 }
 
 // adminSharePath fails the test, as only Windows has admin shares.

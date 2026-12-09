@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/richardwilkes/toolbox/v2/errs"
@@ -29,6 +30,7 @@ type SafeFile struct {
 	commitErr error
 	name      string
 	target    string
+	created   string // the file the temporary file is a stream of, if created for it, to remove if not committed and empty
 	committed bool
 	closed    bool
 }
@@ -73,6 +75,11 @@ func CreateSafeFile(filename string) (*SafeFile, error) {
 // an error is returned if the links form a loop. If the file does not exist, it is created with the given mode (before
 // umask); an existing file keeps the mode it has. Returns os.ErrInvalid if filename is empty, ends in a path separator,
 // or has "." or ".." as its final element.
+//
+// On Windows, if filename picks an alternate data stream of a file, such as "file.txt:s", the temporary file is a new
+// stream of that file instead; if that file doesn't exist, it is created with the given mode, and removed again if not
+// committed, unless anything has been put in it by then. As Windows can't rename a stream onto one that exists, Commit
+// renames any stream filename picks aside first, so for a moment, neither is in place.
 func CreateSafeFileWithMode(filename string, mode os.FileMode) (*SafeFile, error) {
 	if filename == "" || os.IsPathSeparator(filename[len(filename)-1]) {
 		return nil, os.ErrInvalid
@@ -86,22 +93,61 @@ func CreateSafeFileWithMode(filename string, mode os.FileMode) (*SafeFile, error
 	if err != nil {
 		return nil, err
 	}
+	temp := filepath.Join(filepath.Dir(target), "safe"+rand.Text())
+	var created *os.File
+	if file, stream, found := cutStream(target); found {
+		if strings.EqualFold(stream, ":$DATA") {
+			// The file's default stream is the file itself.
+			target = file
+		} else {
+			// A file can't be renamed onto a stream of another, so the temporary file is a new stream of the same file.
+			// That would create the file if it doesn't exist, without telling whether it did, so it is created first
+			// with O_EXCL, which tells, as only a file created here may be removed. It is created writable, as no
+			// stream of a read-only file can be created, and kept open until the stream exists, which keeps it from
+			// being replaced.
+			temp = file + ":safe" + rand.Text()
+			if created, err = os.OpenFile(file, os.O_RDONLY|os.O_CREATE|os.O_EXCL, 0o600); err != nil &&
+				!errors.Is(err, os.ErrExist) {
+				return nil, err
+			}
+		}
+	}
 	// A new file gets the requested mode. Commit copies an existing file's mode, so until then the data is kept
 	// private.
 	perm := os.FileMode(0o600)
 	if _, err = os.Lstat(target); errors.Is(err, os.ErrNotExist) {
 		perm = mode
 	}
-	f, err := os.OpenFile(filepath.Join(filepath.Dir(target), "safe"+rand.Text()), os.O_RDWR|os.O_CREATE|os.O_EXCL,
-		perm)
+	f, err := os.OpenFile(temp, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
+	if created != nil {
+		if err == nil {
+			// Creating a stream of a file that exists ignores perm, so the file created above gets it here.
+			err = f.Chmod(perm)
+		}
+		if closeErr := created.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			if f != nil {
+				_ = f.Close()       //nolint:errcheck // no need to report this error, too
+				_ = os.Remove(temp) //nolint:errcheck // no need to report this error, too
+			}
+			_ = removeIfEmpty(created.Name()) //nolint:errcheck // no need to report this error, too
+			return nil, err
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	return &SafeFile{
+	sf := &SafeFile{
 		File:   f,
 		name:   filename,
 		target: target,
-	}, nil
+	}
+	if created != nil {
+		sf.created = created.Name()
+	}
+	return sf, nil
 }
 
 // OriginalName returns the original filename passed into CreateSafeFile() or CreateSafeFileWithMode().
@@ -127,6 +173,9 @@ func (f *SafeFile) Commit() (err error) {
 			f.commitErr = err
 			_ = f.File.Close()  //nolint:errcheck // may already be closed; no need to report this error, too
 			_ = os.Remove(name) //nolint:errcheck // no need to report this error, too
+			if f.created != "" {
+				_ = removeIfEmpty(f.created) //nolint:errcheck // no need to report this error, too
+			}
 		}
 	}()
 	// Preserve an existing file's permission bits, which the temporary file was not created with. This is best-effort,
@@ -145,7 +194,7 @@ func (f *SafeFile) Commit() (err error) {
 	if err = f.File.Close(); err != nil {
 		return errs.Wrap(err)
 	}
-	if err = os.Rename(name, f.target); err != nil {
+	if err = rename(name, f.target); err != nil {
 		return errs.Wrap(err)
 	}
 	return nil
@@ -164,6 +213,11 @@ func (f *SafeFile) Close() error {
 	err := f.File.Close()
 	if removeErr := os.Remove(f.Name()); removeErr != nil && err == nil {
 		err = removeErr
+	}
+	if f.created != "" {
+		if removeErr := removeIfEmpty(f.created); removeErr != nil && err == nil {
+			err = removeErr
+		}
 	}
 	return err
 }

@@ -10,21 +10,28 @@
 package xos
 
 import (
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
-	"unicode/utf16"
 	"unsafe"
 
 	"github.com/richardwilkes/toolbox/v2/errs"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
-const symlinkFlagRelative = 1 // SYMLINK_FLAG_RELATIVE
+const (
+	symlinkFlagRelative                     = 1 // SYMLINK_FLAG_RELATIVE
+	symbolicLinkFlagAllowUnprivilegedCreate = 2 // SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+	readlinkOp                              = "readlink"
+)
 
 // isCrossDevice reports whether err is from a rename that failed because it would cross volumes.
 func isCrossDevice(err error) bool {
@@ -33,8 +40,18 @@ func isCrossDevice(err error) bool {
 
 // absPath returns path made absolute, cleaning it as Windows does before following any symlink in it, in the \\?\ form,
 // so that a name looked up on its own keeps what Win32 removes only from the last name of a path, such as a trailing
-// space.
+// space. A path already in the \\?\ or \??\ form, which Win32 passes on unchanged, isn't cleaned, but fails if it has an
+// empty element other than a trailing one, a "." or ".." element, or a "/", none of which Windows can look up.
 func absPath(path string) (string, error) {
+	if strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\??\`) {
+		elems := strings.Split(path[4:], `\`)
+		for i, e := range elems {
+			if (e == "" && i != len(elems)-1) || e == "." || e == ".." || strings.Contains(e, "/") {
+				return "", errs.Newf(`path %s has an empty, "." or ".." element, or a "/"`, path)
+			}
+		}
+		return verbatimPath(path), nil
+	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
@@ -42,17 +59,282 @@ func absPath(path string) (string, error) {
 	return verbatimPath(abs), nil
 }
 
-// isJunction reports whether fi, from Lstat, describes a junction or another link that is a directory, which Lstat
-// reports as irregular rather than as a directory or symlink.
-func isJunction(fi fs.FileInfo) bool {
+// readSymlink returns the target of the symlink at path in a form that symlink passes to CreateSymbolicLink for the new
+// symlink to lead where this one does, rather than normalized, as by os.Readlink and os.Symlink, into one that may lead
+// elsewhere. A relative target is returned as stored, which CreateSymbolicLink stores unchanged, failing if it would
+// take it as absolute instead, as it does one with a ":" second, as after a drive letter, or starting with two
+// separators. An absolute target, an NT path, fails if it doesn't start with "\". One in \??\ is returned as a drive or
+// UNC path, such as C:\x for \??\C:\x, if CreateSymbolicLink converts that back to the same NT path, keeping it as the
+// print name, as for a symlink os.Symlink creates, or else in the \\?\ form, which it stores as \??\ followed by the
+// rest unchanged. Any other is returned after \\?\GLOBALROOT, which CreateSymbolicLink stores as \??\GLOBALROOT
+// followed by the target, leading to the same place.
+func readSymlink(path string) (string, error) {
+	name, tag, relative, err := readSubstituteName(path)
+	if err != nil {
+		return "", &fs.PathError{Op: readlinkOp, Path: path, Err: err}
+	}
+	if tag != windows.IO_REPARSE_TAG_SYMLINK {
+		return "", errs.Newf("%s is not a symlink", path)
+	}
+	if relative {
+		// CreateSymbolicLink decides this from the first two UTF-16 code units, taking a "/" as a separator, unlike
+		// Windows following the link. A name with a NUL, which Windows can't take, is left for symlink to fail on.
+		if u, encodeErr := windows.UTF16FromString(name); encodeErr == nil && len(u) > 2 &&
+			(u[1] == ':' || ((u[0] == '\\' || u[0] == '/') && (u[1] == '\\' || u[1] == '/'))) {
+			return "", errs.Newf("symlink %s has a relative target that can only be created as absolute", path)
+		}
+		return name, nil
+	}
+	if ntPath, ok := strings.CutPrefix(name, `\??\`); ok {
+		plain := ntPath
+		if share, unc := strings.CutPrefix(ntPath, `UNC\`); unc {
+			plain = `\\` + share
+		}
+		// A failure to convert it means only that it can't be used.
+		if converted, convertErr := ntPathName(plain); convertErr == nil && converted == name {
+			return plain, nil
+		}
+		return `\\?\` + ntPath, nil
+	}
+	if !strings.HasPrefix(name, `\`) {
+		return "", errs.Newf("symlink %s has an absolute target that is not an NT path", path)
+	}
+	return `\\?\GLOBALROOT` + name, nil
+}
+
+// rtlFreeUnicodeString frees the buffer of a string RtlDosPathNameToNtPathName returns.
+var rtlFreeUnicodeString = windows.NewLazySystemDLL("ntdll.dll").NewProc("RtlFreeUnicodeString")
+
+// ntPathName returns the NT path that Win32 converts path to, as CreateSymbolicLink does an absolute target.
+func ntPathName(path string) (string, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return "", err
+	}
+	var nt windows.NTUnicodeString
+	if err = windows.RtlDosPathNameToNtPathName(p, &nt, nil, nil); err != nil {
+		return "", err
+	}
+	defer rtlFreeUnicodeString.Call(uintptr(unsafe.Pointer(&nt))) //nolint:errcheck // it returns nothing
+	return nt.String(), nil
+}
+
+// symlink creates a symlink at newname to target, which, unlike os.Symlink, it passes to CreateSymbolicLink as given,
+// and creates as a directory symlink if like, from Lstat, describes one, rather than if target leads to a directory
+// now, as Windows won't open a file symlink to a directory, or a directory symlink to a file, as what it leads to.
+func symlink(target, newname string, like fs.FileInfo) (err error) {
+	defer func() {
+		if err != nil {
+			err = &os.LinkError{Op: "symlink", Old: target, New: newname, Err: err}
+		}
+	}()
+	t, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	link, err := windows.UTF16PtrFromString(fixLongPath(newname))
+	if err != nil {
+		return err
+	}
+	var flags uint32 = symbolicLinkFlagAllowUnprivilegedCreate
+	if d, ok := like.Sys().(*syscall.Win32FileAttributeData); ok &&
+		d.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+		flags |= windows.SYMBOLIC_LINK_FLAG_DIRECTORY
+	}
+	if err = windows.CreateSymbolicLink(link, t, flags); err != nil {
+		// As os.Symlink does, for Windows before 10 1703, which doesn't know the flag that allows it unprivileged.
+		err = windows.CreateSymbolicLink(link, t, flags&^symbolicLinkFlagAllowUnprivilegedCreate)
+	}
+	return err
+}
+
+// cutStream cuts path, absolute and in the \\?\ form, at the first ":" in its last name, into the file and what picks a
+// stream of it, such as "s", "s:$DATA", or ":$DATA" for its default stream, the file itself, or returns false if there
+// is no ":" there.
+func cutStream(path string) (file, stream string, found bool) {
+	i := max(strings.LastIndexByte(path, '\\'), len(volumeName(path)))
+	j := strings.IndexByte(path[i:], ':')
+	if j < 0 {
+		return path, "", false
+	}
+	return path[:i+j], path[i+j+1:], true
+}
+
+// rename is os.Rename, except that if to names an alternate data stream of a file, which os.Rename can't rename onto,
+// from must name another stream of the same file, which it renames to the one to names. Windows can't rename a stream
+// onto one that exists, so any stream to names is renamed aside first, then removed once from has taken its place, or
+// renamed back if from can't.
+func rename(from, to string) error {
+	file, stream, found := cutStream(to)
+	if !found || strings.EqualFold(stream, ":$DATA") {
+		return os.Rename(from, to)
+	}
+	aside := "safe" + rand.Text()
+	err := renameStream(to, aside)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	moved := err == nil
+	if err = renameStream(from, stream); err != nil {
+		if moved {
+			_ = renameStream(file+":"+aside, stream) //nolint:errcheck // best-effort restore; the original error matters
+		}
+		return err
+	}
+	if moved {
+		return os.Remove(file + ":" + aside)
+	}
+	return nil
+}
+
+// renameStream renames the alternate data stream of a file at path to stream, the name of another stream of the same
+// file, which must not exist.
+func renameStream(path, stream string) (err error) {
+	defer func() {
+		if err != nil {
+			err = &os.LinkError{Op: "rename", Old: path, New: ":" + stream, Err: err}
+		}
+	}()
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(p, windows.DELETE|windows.SYNCHRONIZE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h) //nolint:errcheck // the rename is done, or has failed, by now
+	name, err := windows.UTF16FromString(":" + stream)
+	if err != nil {
+		return err
+	}
+	name = name[:len(name)-1] // without its NUL
+	// FILE_RENAME_INFO, as a struct rather than bytes, since Windows rejects a buffer that isn't aligned, with room for a
+	// ":", the longest stream name, and a ":$DATA" type.
+	var info struct {
+		flags  uint32
+		root   windows.Handle
+		length uint32
+		name   [1 + 255 + 6]uint16
+	}
+	if len(name) > len(info.name) {
+		return windows.ERROR_INVALID_NAME
+	}
+	info.length = uint32(2 * len(name))
+	copy(info.name[:], name)
+	return windows.SetFileInformationByHandle(h, windows.FileRenameInfo, (*byte)(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info)))
+}
+
+// removeIfEmpty removes the file at path if it is empty: not a directory or link, with no data in its default stream
+// and no other stream. It is checked through a handle that keeps anyone else from writing to its default stream, and
+// checked again once marked for deletion through it, which keeps anyone else from opening it, so nothing can be put in
+// it between the check and its removal. A file that isn't empty, or that someone else has open for writing or without
+// sharing deletion, is left in place, which isn't an error.
+func removeIfEmpty(path string) (err error) {
+	defer func() {
+		if err != nil {
+			err = &fs.PathError{Op: "remove", Path: path, Err: err}
+		}
+	}()
+	p, err := windows.UTF16PtrFromString(fixLongPath(path))
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(p, windows.DELETE|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
+		windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			return nil
+		}
+		return err
+	}
+	defer windows.CloseHandle(h) //nolint:errcheck // which deletes a marked file, but can't report failing to
+	// Checked before it is marked, so that no one is kept from opening a file that isn't empty, and again after, as until
+	// then, a stream can still be added to it by someone sharing deletion.
+	empty, err := isEmptyFile(h)
+	if err != nil || !empty {
+		return err
+	}
+	if err = setDeletePending(h, true); err != nil {
+		return err
+	}
+	if empty, err = isEmptyFile(h); err != nil || !empty {
+		if undoErr := setDeletePending(h, false); undoErr != nil && err == nil {
+			err = undoErr
+		}
+	}
+	return err
+}
+
+// isEmptyFile reports whether h is open on a file that is not a directory or link, with no data in its default stream
+// and no other stream.
+func isEmptyFile(h windows.Handle) (bool, error) {
+	var d windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &d); err != nil {
+		return false, err
+	}
+	if d.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+		d.FileSizeHigh != 0 || d.FileSizeLow != 0 {
+		return false, nil
+	}
+	var flags uint32
+	if err := windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, nil, 0); err != nil {
+		return false, err
+	}
+	if flags&windows.FILE_NAMED_STREAMS == 0 {
+		return true, nil
+	}
+	// FILE_STREAM_INFO with room for the default stream alone, so that listing the streams fails if there are others.
+	var info struct {
+		next, nameLength     uint32
+		size, allocationSize int64
+		name                 [len("::$DATA")]uint16
+	}
+	err := windows.GetFileInformationByHandleEx(h, windows.FileStreamInfo, (*byte)(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info)))
+	if errors.Is(err, windows.ERROR_MORE_DATA) {
+		return false, nil
+	}
+	return err == nil && info.next == 0 && windows.UTF16ToString(info.name[:]) == "::$DATA", err
+}
+
+// setDeletePending marks the file h is open on to be deleted once all its handles are closed, which keeps it from being
+// opened until then, or unmarks it.
+func setDeletePending(h windows.Handle, pending bool) error {
+	// FILE_DISPOSITION_INFO, a BOOLEAN.
+	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, (*byte)(unsafe.Pointer(&pending)), 1)
+}
+
+// isJunction reports whether path, which fi, from Lstat, describes, is a junction or another link that is a directory,
+// which Lstat reports as irregular rather than as a directory or symlink. With GODEBUG winsymlink=0, Lstat reports a
+// junction as a symlink instead, which only its reparse tag tells apart from a symlink to a directory.
+func isJunction(path string, fi fs.FileInfo) (bool, error) {
 	d, ok := fi.Sys().(*syscall.Win32FileAttributeData)
-	return ok && fi.Mode()&fs.ModeIrregular != 0 && !fi.IsDir() &&
-		d.FileAttributes&syscall.FILE_ATTRIBUTE_DIRECTORY != 0
+	if !ok || fi.IsDir() || d.FileAttributes&syscall.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return false, nil
+	}
+	if fi.Mode()&fs.ModeIrregular != 0 {
+		return true, nil
+	}
+	if fi.Mode()&fs.ModeSymlink == 0 {
+		return false, nil
+	}
+	_, tag, _, err := readSubstituteName(path)
+	if err != nil {
+		return false, &fs.PathError{Op: readlinkOp, Path: path, Err: err}
+	}
+	return tag == windows.IO_REPARSE_TAG_MOUNT_POINT, nil
 }
 
 // volumeName is filepath.VolumeName, except that for a \\?\GLOBALROOT path, which goes on as an NT path, it gives the
 // volume whose file system Windows hands the rest to: the drive, UNC share or other volume after a directory of DOS
-// device names, such as \GLOBAL??\, the UNC share after \Device\Mup\, or else the device after \Device\.
+// device names, such as \GLOBAL??\, the UNC share after \Device\Mup\ or the device of a network redirector, such as
+// \Device\LanmanRedirector\, and any names starting with ";" that pick a redirector or connection, or else the device
+// after \Device\.
 func volumeName(path string) string {
 	const root = `\\?\GLOBALROOT`
 	if len(path) <= len(root) || !strings.EqualFold(path[:len(root)], root) || path[len(root)] != '\\' {
@@ -65,7 +347,6 @@ func volumeName(path string) string {
 		{`\??\`, dosDevices},
 		{`\DosDevices\`, dosDevices},
 		{`\GLOBAL??\`, dosDevices},
-		{`\Device\Mup\`, `\\`},
 	} {
 		if len(nt) > len(prefix[0]) && strings.EqualFold(nt[:len(prefix[0])], prefix[0]) {
 			if v := filepath.VolumeName(prefix[1] + nt[len(prefix[0]):]); len(v) > len(prefix[1]) {
@@ -76,12 +357,55 @@ func volumeName(path string) string {
 	}
 	const device = `\Device\`
 	if len(nt) > len(device) && strings.EqualFold(nt[:len(device)], device) {
-		if i := strings.IndexByte(nt[len(device):], '\\'); i >= 0 {
-			return path[:len(root)+len(device)+i]
+		i := strings.IndexByte(nt[len(device):], '\\')
+		if i < 0 {
+			return path
 		}
-		return path
+		end := len(device) + i
+		if slices.ContainsFunc(redirectors(), func(r string) bool { return strings.EqualFold(r, nt[:end]) }) {
+			share := end + 1
+			for strings.HasPrefix(nt[share:], ";") {
+				if i = strings.IndexByte(nt[share:], '\\'); i < 0 {
+					return path
+				}
+				share += i + 1
+			}
+			if v := filepath.VolumeName(`\\` + nt[share:]); len(v) > 2 {
+				return path[:len(root)+share+len(v)-2]
+			}
+		}
+		return path[:len(root)+end]
 	}
 	return filepath.VolumeName(path)
+}
+
+// redirectors returns the NT names of \Device\Mup and of the devices of the network redirectors registered with it, such
+// as \Device\LanmanRedirector, each of which takes a UNC path, or only \Device\Mup if the registry can't be read.
+var redirectors = sync.OnceValue(func() []string {
+	devices := []string{`\Device\Mup`}
+	order, err := registryString(`SYSTEM\CurrentControlSet\Control\NetworkProvider\Order`, "ProviderOrder")
+	if err != nil {
+		return devices
+	}
+	for provider := range strings.SplitSeq(order, ",") {
+		var device string
+		if device, err = registryString(`SYSTEM\CurrentControlSet\Services\`+provider+`\NetworkProvider`,
+			"DeviceName"); err == nil {
+			devices = append(devices, device)
+		}
+	}
+	return devices
+})
+
+// registryString returns the string value name of the key at path under HKEY_LOCAL_MACHINE.
+func registryString(path, name string) (string, error) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, path, registry.QUERY_VALUE)
+	if err != nil {
+		return "", err
+	}
+	defer k.Close() //nolint:errcheck // nothing was written, so there is nothing to lose
+	s, _, err := k.GetStringValue(name)
+	return s, err
 }
 
 // verbatimPath returns path, which is absolute and clean, in the \\?\ form, which Win32 passes on unchanged, rather
@@ -114,7 +438,7 @@ func readLink(path string, fi fs.FileInfo) (target string, isLink, junction bool
 	var tag uint32
 	var relative bool
 	if target, tag, relative, err = readSubstituteName(path); err != nil {
-		return "", false, false, &fs.PathError{Op: "readlink", Path: path, Err: err}
+		return "", false, false, &fs.PathError{Op: readlinkOp, Path: path, Err: err}
 	}
 	if tag == 0 {
 		return "", false, false, nil
@@ -173,7 +497,7 @@ func readLink(path string, fi fs.FileInfo) (target string, isLink, junction bool
 // point, and whether it is that of a relative symlink, or a tag of 0 if path is neither.
 func readSubstituteName(path string) (name string, tag uint32, relative bool, err error) {
 	var p *uint16
-	if p, err = windows.UTF16PtrFromString(longPath(path)); err != nil {
+	if p, err = windows.UTF16PtrFromString(fixLongPath(path)); err != nil {
 		return "", 0, false, err
 	}
 	// As os.Lstat and os.Readlink do, open the reparse point itself without asking for any access, such as the read
@@ -223,7 +547,27 @@ func readSubstituteName(path string) (name string, tag uint32, relative bool, er
 		u[i] = le.Uint16(data[offset+2*i:])
 	}
 	relative = tag == windows.IO_REPARSE_TAG_SYMLINK && le.Uint32(data[16:])&symlinkFlagRelative != 0
-	return string(utf16.Decode(u)), tag, relative, nil
+	// UTF16ToString, unlike utf16.Decode, keeps an unpaired surrogate, in the WTF-8 that os and UTF16FromString take
+	// back, but stops at a NUL, which is kept, so that passing the name on fails rather than drops what follows it.
+	parts := make([]string, 0, 1)
+	for i := slices.Index(u, 0); i >= 0; i = slices.Index(u, 0) {
+		parts = append(parts, windows.UTF16ToString(u[:i]))
+		u = u[i+1:]
+	}
+	return strings.Join(append(parts, windows.UTF16ToString(u)), "\x00"), tag, relative, nil
+}
+
+// fixLongPath returns path as os passes it to Win32: as it is, unless it is too long for Win32 to take that way and
+// not in the \\?\ or \??\ form already, when it is made absolute in the \\?\ form.
+func fixLongPath(path string) string {
+	if strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\??\`) {
+		return path
+	}
+	// As os does, leave path for Win32 to fail on if it can't be made absolute.
+	if abs, err := filepath.Abs(path); err == nil && len(abs) >= 248 {
+		return longPath(abs)
+	}
+	return path
 }
 
 // longPath returns path, which is absolute and clean, in the \\?\ form if it is too long for Win32 to take otherwise,

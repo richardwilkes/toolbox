@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/richardwilkes/toolbox/v2/check"
@@ -225,6 +226,15 @@ func TestCopy(t *testing.T) {
 		copiedContent, err = os.ReadFile(dstFile)
 		c.NoError(err)
 		c.Equal(string(content), string(copiedContent))
+		// With this setting, Lstat reports a junction as a symlink rather than as irregular.
+		t.Run("winsymlink=0", func(t *testing.T) {
+			t.Setenv("GODEBUG", "winsymlink=0")
+			sc := check.New(t)
+			sc.HasError(xos.Copy(junction, dstFile))
+			data, readErr := os.ReadFile(dstFile)
+			sc.NoError(readErr)
+			sc.Equal(string(content), string(data))
+		})
 
 		junctionSrc := filepath.Join(tmpDir, "junction-src")
 		c.NoError(os.MkdirAll(filepath.Join(junctionSrc, "a"), 0o755))
@@ -270,6 +280,18 @@ func TestCopy(t *testing.T) {
 		c.NoError(err)
 		c.True(err == nil && emptyInfo.IsDir())
 	}
+
+	// A copy of a symlink to a directory that doesn't exist yet leads to the directory once it does, though Windows
+	// creates a symlink to a directory differently from one to a file.
+	laterDir := filepath.Join(tmpDir, "later")
+	c.NoError(os.Mkdir(laterDir, 0o755))
+	laterLink := filepath.Join(tmpDir, "later-link")
+	c.NoError(os.Symlink("later", laterLink))
+	c.NoError(os.Remove(laterDir))
+	laterCopy := filepath.Join(tmpDir, "later-link-copy")
+	c.NoError(xos.Copy(laterLink, laterCopy))
+	c.NoError(os.Mkdir(laterDir, 0o755))
+	c.True(xos.IsDir(laterCopy), "the copy must lead to the directory")
 
 	if runtime.GOOS != xos.WindowsOS { // TestCopySymlinkReplacesDestinationAndCreatesParents covers this on Windows
 		srcLink := filepath.Join(tmpDir, "link.txt")
@@ -543,6 +565,75 @@ func TestCopySymlinkResolvesTargetAsOSDoes(t *testing.T) {
 			c.NoError(readErr, target)
 			c.Equal(filepath.FromSlash(target), got, target)
 		}
+	}
+}
+
+// TestCopySymlinkLeadsWhereSymlinkDoes verifies that a copy of a symlink leads where Windows follows the symlink to, or
+// nowhere if it fails to follow it, rather than wherever its target leads once normalized, and that the copy keeps the
+// print name, which tools such as dir show as the target, of a symlink os.Symlink creates to a drive path.
+func TestCopySymlinkLeadsWhereSymlinkDoes(t *testing.T) {
+	if runtime.GOOS != xos.WindowsOS {
+		t.Skip("only Windows stores a symlink's target in a form that os normalizes")
+	}
+	for _, tc := range []struct {
+		name string
+		// Stored as given, in which "{dir}" is the test directory, and "{device-dir}" is the test directory on the NT
+		// device its drive stands for.
+		target    string
+		printName string // Stored as the print name, if not "", rather than target, and which the copy must keep.
+		want      string // The file the symlink leads to, or "" if Windows fails to follow it.
+		relative  bool   // Whether the symlink has SYMLINK_FLAG_RELATIVE set.
+	}{
+		{name: "dotdot in absolute target", target: `\??\{dir}\sub\inner\..\real.txt`},
+		{name: "slash in relative target", target: "sub/real.txt", relative: true},
+		{name: "NT device path as target", target: `{device-dir}\sub\real.txt`, want: "sub/real.txt"},
+		// As os.Symlink creates a symlink to a drive path.
+		{
+			name:      "drive path as print name",
+			target:    `\??\{dir}\sub\real.txt`,
+			printName: `{dir}\sub\real.txt`,
+			want:      "sub/real.txt",
+		},
+		// U+D800 in WTF-8, which os uses for a name NTFS allows but UTF-8 can't hold.
+		{
+			name:   "unpaired surrogate in target",
+			target: `\??\{dir}\sub\` + "\xed\xa0\x80.txt",
+			want:   "sub/\xed\xa0\x80.txt",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := check.New(t)
+			dir, err := filepath.EvalSymlinks(c.TempDir())
+			c.NoError(err)
+			c.NoError(os.MkdirAll(filepath.Join(dir, "sub", "inner"), 0o755))
+			c.NoError(os.WriteFile(filepath.Join(dir, "sub", "real.txt"), nil, 0o644))
+			if tc.want != "" {
+				c.NoError(os.WriteFile(filepath.Join(dir, filepath.FromSlash(tc.want)), nil, 0o644))
+			}
+			link := filepath.Join(dir, "link.txt")
+			replacer := strings.NewReplacer("{dir}", dir, "{device-dir}", ntDevicePath(t, dir))
+			printName := tc.printName
+			if printName == "" {
+				printName = tc.target
+			}
+			createSymlink(t, link, replacer.Replace(tc.target), replacer.Replace(printName), tc.relative)
+			linkCopy := filepath.Join(dir, "copy.txt")
+			c.NoError(xos.Copy(link, linkCopy))
+			if tc.printName != "" {
+				c.Equal(replacer.Replace(tc.printName), readPrintName(t, linkCopy), "the print name of the copy")
+			}
+			for _, one := range []string{link, linkCopy} {
+				fi, statErr := os.Stat(one)
+				if tc.want == "" {
+					c.HasError(statErr, "Windows must fail to follow %s", one)
+					continue
+				}
+				c.NoError(statErr, one)
+				wantInfo, wantErr := os.Stat(filepath.Join(dir, filepath.FromSlash(tc.want)))
+				c.NoError(wantErr)
+				c.True(statErr == nil && os.SameFile(fi, wantInfo), "%s must lead to %s", one, tc.want)
+			}
+		})
 	}
 }
 

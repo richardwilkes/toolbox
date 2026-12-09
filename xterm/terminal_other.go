@@ -23,7 +23,7 @@ var (
 	term16Matcher  = regexp.MustCompile("(?i)^screen|^xterm|^vt100|^vt220|^rxvt|color|ansi|cygwin|linux")
 )
 
-func enableColor() bool {
+func enableColor(_ uintptr) bool {
 	return true
 }
 

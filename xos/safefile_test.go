@@ -91,15 +91,42 @@ func TestWriteSafeFile_Success(t *testing.T) {
 
 func TestWriteSafeFile_WriterError(t *testing.T) {
 	c := check.New(t)
-	filename := filepath.Join(c.TempDir(), "writesafe_error.txt")
+	dir := c.TempDir()
+	names := []string{"writesafe_error.txt"}
+	if runtime.GOOS == "windows" {
+		// Creating a stream of a file that doesn't exist creates the file.
+		names = append(names, "writesafe_error_stream.txt:s")
+	}
 	expectedErr := errors.New("writer error")
-	err := xos.WriteSafeFile(filename, func(_ io.Writer) error {
-		return expectedErr
-	})
-	c.HasError(err)
-	c.Equal(expectedErr, err)
-	_, err = os.Stat(filename)
-	c.HasError(err)
+	for _, name := range names {
+		err := xos.WriteSafeFile(filepath.Join(dir, name), func(_ io.Writer) error {
+			return expectedErr
+		})
+		c.HasError(err, name)
+		c.Equal(expectedErr, err, name)
+	}
+	entries, err := os.ReadDir(dir)
+	c.NoError(err)
+	c.Equal(0, len(entries), "nothing may be left behind")
+}
+
+// TestSafeFileCloseKeepsOthersData verifies that Close doesn't remove the file it created for a stream of it once
+// another writer has put data in that file, in its default stream or another.
+func TestSafeFileCloseKeepsOthersData(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows has streams of a file")
+	}
+	c := check.New(t)
+	for _, other := range []string{"", ":b"} {
+		filename := filepath.Join(c.TempDir(), "new.txt")
+		f, err := xos.CreateSafeFile(filename + ":a")
+		c.NoError(err)
+		c.NoError(os.WriteFile(filename+other, []byte("other"), 0o644))
+		c.NoError(f.Close())
+		data, err := os.ReadFile(filename + other)
+		c.NoError(err, "%q", other)
+		c.Equal("other", string(data), "%q", other)
+	}
 }
 
 // TestSafeFilePreservesExistingMode verifies that committing a SafeFile over an existing file preserves that file's
@@ -131,26 +158,32 @@ func TestSafeFilePreservesExistingMode(t *testing.T) {
 }
 
 func TestWriteSafeFileWithModeSetsNewFileMode(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX permission bits are not meaningful on Windows")
-	}
 	c := check.New(t)
-	for _, mode := range []os.FileMode{0o600, 0o640, 0o664} {
-		dir := c.TempDir()
-		filename := filepath.Join(dir, "new.txt")
-		c.NoError(xos.WriteSafeFileWithMode(filename, mode, func(w io.Writer) error {
-			_, writeErr := io.WriteString(w, "data")
-			return writeErr
-		}))
-		// The reference file shows what the mode becomes under the process umask.
-		ref, err := os.OpenFile(filepath.Join(dir, "reference.txt"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-		c.NoError(err)
-		c.NoError(ref.Close())
-		refInfo, err := os.Stat(ref.Name())
-		c.NoError(err)
-		fi, err := os.Stat(filename)
-		c.NoError(err)
-		c.Equal(refInfo.Mode().Perm(), fi.Mode().Perm(), "a new file must get the requested mode")
+	names := []string{"new.txt"}
+	if runtime.GOOS == "windows" {
+		// Of the permission bits, Windows keeps only the owner's write bit, as one read-only flag for a file and all its
+		// streams.
+		names = append(names, "new.txt:s")
+	}
+	for _, mode := range []os.FileMode{0o444, 0o600, 0o640, 0o664} {
+		for _, name := range names {
+			dir := c.TempDir()
+			filename := filepath.Join(dir, name)
+			c.NoError(xos.WriteSafeFileWithMode(filename, mode, func(w io.Writer) error {
+				_, writeErr := io.WriteString(w, "data")
+				return writeErr
+			}))
+			// The reference file shows what the mode becomes under the process umask.
+			ref, err := os.OpenFile(filepath.Join(dir, "reference.txt"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+			c.NoError(err)
+			c.NoError(ref.Close())
+			refInfo, err := os.Stat(ref.Name())
+			c.NoError(err)
+			fi, err := os.Stat(filename)
+			c.NoError(err)
+			c.Equal(refInfo.Mode().Perm(), fi.Mode().Perm(), "%s with mode %#o: a new file must get the requested mode",
+				name, mode)
+		}
 	}
 }
 
@@ -209,9 +242,11 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 		// its UNC path through its drive's admin share on localhost, without the leading `\\`.
 		rawLinks map[string]string
 		fifo     string // A FIFO to create, if not "".
+		stream   string // Windows only: an alternate data stream to create before any link, holding "original".
 		write    string // The path to write, in which "{dir-from-root}" is the test directory's path from the root.
+		prefix   string // Windows only: a prefix for the path to write, such as \\?\, which Win32 passes on unchanged.
 		want     string // The file that must receive the data, or "" if the write must fail.
-		windows  string // If not "", want on Windows, which removes ".." elements from a symlink's target lexically.
+		windows  string // If not "", want on Windows, such as where it removes ".." from a symlink's target lexically.
 		posix    bool   // Windows removes ".." elements lexically.
 		winFail  bool   // Windows fails a link target that leads above the volume root.
 		relative bool   // Whether rawLinks have SYMLINK_FLAG_RELATIVE set.
@@ -349,6 +384,22 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 			want:     "sub/real.txt",
 		},
 		{
+			name:     "UNC share on the NT device of a redirector as link target",
+			rawLinks: map[string]string{"link.txt": `\Device\LanmanRedirector\{share-dir}\sub\real.txt`},
+			share:    true,
+			write:    "link.txt",
+			want:     "sub/real.txt",
+		},
+		{
+			name: "UNC share of a mapped drive on the NT device Mup as link target",
+			rawLinks: map[string]string{
+				"link.txt": `\Device\Mup\;LanmanRedirector\;Z:0000000000000000\{share-dir}\sub\real.txt`,
+			},
+			share: true,
+			write: "link.txt",
+			want:  "sub/real.txt",
+		},
+		{
 			name:     "NT path as relative link target",
 			rawLinks: map[string]string{"link.txt": `\??\{dir}\sub\real.txt`},
 			relative: true,
@@ -359,6 +410,42 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 			rawLinks: map[string]string{"link.txt": `{drive}{dir-from-root}\sub\real.txt`},
 			relative: true,
 			write:    "link.txt",
+		},
+		{
+			name:     "stream of a file as relative link target",
+			rawLinks: map[string]string{"link.txt": `sub\real.txt:s`},
+			relative: true,
+			write:    "link.txt",
+			want:     "sub/real.txt:s",
+		},
+		{name: "existing stream of a file", stream: "sub/real.txt:s", write: "sub/real.txt:s", want: "sub/real.txt:s"},
+		{
+			name:    "stream of a link",
+			links:   map[string]string{"link.txt": "sub/real.txt"},
+			write:   "link.txt:s",
+			want:    "link.txt:s",
+			windows: "sub/real.txt:s",
+		},
+		{
+			name:     "stream of a link with that stream of its own",
+			stream:   "link.txt:s",
+			rawLinks: map[string]string{"link.txt": `sub\real.txt`},
+			relative: true,
+			write:    "link.txt:s",
+			want:     "sub/real.txt:s",
+		},
+		{
+			name:      "existing stream of a junction",
+			stream:    "sub:s",
+			junctions: map[string]string{"junction": `\??\{dir}\sub`},
+			write:     "junction:s",
+			want:      "sub:s",
+		},
+		{
+			name:    "default stream of a file",
+			write:   "sub/real.txt::$DATA",
+			want:    "sub/real.txt::$DATA",
+			windows: "sub/real.txt",
 		},
 		{
 			name:     "slash in relative link target",
@@ -384,9 +471,12 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 			write: "link.txt",
 			want:  "sub/real.txt.",
 		},
+		{name: "dotdot in verbatim path", prefix: `\\?\`, write: "sub/inner/../new.txt"},
+		{name: "NT path", prefix: `\??\`, write: "sub/real.txt", want: "sub/real.txt"},
 	} {
 		if (tc.posix && runtime.GOOS == "windows") ||
-			((tc.junctions != nil || tc.rawLinks != nil) && runtime.GOOS != "windows") {
+			((tc.junctions != nil || tc.rawLinks != nil || tc.prefix != "" || tc.stream != "") &&
+				runtime.GOOS != "windows") {
 			continue
 		}
 		want := tc.want
@@ -420,6 +510,9 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 				if tc.fifo != "" {
 					c.NoError(exec.Command("mkfifo", path(tc.fifo)).Run())
 				}
+				if tc.stream != "" {
+					c.NoError(os.WriteFile(path(tc.stream), []byte("original"), 0o644))
+				}
 				for link, target := range tc.links {
 					target = strings.ReplaceAll(target, "{above-root}", aboveRoot)
 					symlinkOrSkip(t, filepath.FromSlash(target), path(link))
@@ -434,9 +527,9 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 					replacer := strings.NewReplacer("{dir}", resolved, "{device-dir}", ntDevicePath(t, resolved),
 						"{drive}", filepath.VolumeName(resolved), "{dir-from-root}", rel,
 						"{share-dir}", adminSharePath(t, resolved)[2:])
-					createSymlink(t, path(link), replacer.Replace(target), tc.relative)
+					createSymlink(t, path(link), replacer.Replace(target), replacer.Replace(target), tc.relative)
 				}
-				switch err = writer.write(path(strings.ReplaceAll(tc.write, "{dir-from-root}", rel))); {
+				switch err = writer.write(tc.prefix + path(strings.ReplaceAll(tc.write, "{dir-from-root}", rel))); {
 				case want == "" && err == nil:
 					t.Errorf("Expected an error; the files in the test directory holding the data: %v",
 						filesHolding(dir, "replacement"))
