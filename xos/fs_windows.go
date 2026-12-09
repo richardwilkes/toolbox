@@ -18,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 	"unicode/utf16"
+	"unsafe"
 
 	"github.com/richardwilkes/toolbox/v2/errs"
 	"golang.org/x/sys/windows"
@@ -183,16 +184,20 @@ func readSubstituteName(path string) (name string, tag uint32, relative bool, er
 		return "", 0, false, err
 	}
 	defer windows.CloseHandle(h) //nolint:errcheck // nothing was written, so there is nothing to lose
-	le := binary.LittleEndian
-	var tagInfo [8]byte // FILE_ATTRIBUTE_TAG_INFO
-	if err = windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo, &tagInfo[0],
-		uint32(len(tagInfo))); err != nil {
+	// FILE_ATTRIBUTE_TAG_INFO, as a struct rather than bytes, since Windows rejects a buffer that isn't 4-byte aligned.
+	var tagInfo struct {
+		attributes uint32
+		reparseTag uint32
+	}
+	if err = windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&tagInfo)),
+		uint32(unsafe.Sizeof(tagInfo))); err != nil {
 		return "", 0, false, err
 	}
-	tag = le.Uint32(tagInfo[4:])
+	tag = tagInfo.reparseTag
 	if tag != windows.IO_REPARSE_TAG_SYMLINK && tag != windows.IO_REPARSE_TAG_MOUNT_POINT {
 		return "", 0, false, nil
 	}
+	le := binary.LittleEndian
 	data := make([]byte, windows.MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
 	var n uint32
 	if err = windows.DeviceIoControl(h, windows.FSCTL_GET_REPARSE_POINT, nil, 0, &data[0], uint32(len(data)), &n,
