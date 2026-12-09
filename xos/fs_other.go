@@ -13,6 +13,7 @@ package xos
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -34,4 +35,25 @@ func absPath(path string) (string, error) {
 		return "", err
 	}
 	return wd + string(filepath.Separator) + path, nil
+}
+
+// volumeName is filepath.VolumeName.
+func volumeName(path string) string {
+	return filepath.VolumeName(path)
+}
+
+// isJunction returns false, as only Windows has junctions.
+func isJunction(fs.FileInfo) bool {
+	return false
+}
+
+// readLink returns the target of the symlink at path, which fi describes, or false if it is not one.
+func readLink(path string, fi fs.FileInfo) (target string, isLink bool, err error) {
+	if fi.Mode()&fs.ModeSymlink == 0 {
+		return "", false, nil
+	}
+	if target, err = os.Readlink(path); err != nil {
+		return "", false, err
+	}
+	return target, true, nil
 }

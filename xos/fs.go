@@ -10,6 +10,7 @@
 package xos
 
 import (
+	"crypto/rand"
 	"errors"
 	"io"
 	"io/fs"
@@ -100,10 +101,10 @@ func Copy(src, dst string) error {
 }
 
 // CopyWithMask copies src to dst, masking the permission bits of everything it creates with mask. src may be a
-// directory, regular file, or symlink. It is an error to copy a special file, such as a device or FIFO; a directory
-// into its own subtree; a subdirectory or nested file onto a symlink already in the destination; or a symlink onto
-// anything it resolves through, such as its target. A destination file that is already the source file is left
-// untouched.
+// directory, regular file, or symlink. It is an error to copy a special file, such as a device or FIFO, or a Windows
+// junction; a directory into its own subtree; a subdirectory or nested file onto a symlink or junction already in the
+// destination; or a symlink onto anything it resolves through, such as its target. A destination file that is already
+// the source file is left untouched.
 func CopyWithMask(src, dst string, mask fs.FileMode) error {
 	info, err := os.Lstat(src)
 	if err != nil {
@@ -118,7 +119,7 @@ func CopyWithMask(src, dst string, mask fs.FileMode) error {
 			return errs.Newf("cannot copy %s into its own subtree at %s", src, dst)
 		}
 	}
-	return generalCopy(src, dst, info.Mode(), mask)
+	return generalCopy(src, dst, info, mask)
 }
 
 // isBeneath reports whether path, as walkPath resolves it, lies strictly beneath the directory dirInfo describes,
@@ -140,7 +141,8 @@ func isBeneath(path string, dirInfo fs.FileInfo) (bool, error) {
 	}
 }
 
-func generalCopy(src, dst string, srcMode, mask fs.FileMode) error {
+func generalCopy(src, dst string, srcInfo fs.FileInfo, mask fs.FileMode) error {
+	srcMode := srcInfo.Mode()
 	if srcMode&os.ModeSymlink != 0 {
 		return linkCopy(src, dst, mask)
 	}
@@ -150,6 +152,10 @@ func generalCopy(src, dst string, srcMode, mask fs.FileMode) error {
 	// Reading these may block forever (FIFO), never end (device), or be impossible (socket).
 	if srcMode&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice) != 0 {
 		return errs.Newf("cannot copy special file %s", src)
+	}
+	// Nor can a junction be read as a file, as it is a directory, and os has no way to create one.
+	if isJunction(srcInfo) {
+		return errs.Newf("cannot copy junction %s", src)
 	}
 	return fileCopy(src, dst, srcMode, mask)
 }
@@ -165,6 +171,12 @@ func fileCopy(src, dst string, srcMode, mask fs.FileMode) (err error) {
 			return nil
 		}
 	}
+	// Open src first, so dst is left as it is if src can't be opened.
+	var s *os.File
+	if s, err = os.Open(src); err != nil {
+		return errs.Wrap(err)
+	}
+	defer xio.CloseIgnoringErrors(s)
 	if err = mkdirParents(dst, mask); err != nil {
 		return err
 	}
@@ -172,7 +184,7 @@ func fileCopy(src, dst string, srcMode, mask fs.FileMode) (err error) {
 	if f, err = os.OpenFile(dst, os.O_RDWR|os.O_CREATE|os.O_TRUNC, (srcMode&mask)|0o200); err != nil {
 		return errs.Wrap(err)
 	}
-	// Registered first so it runs last, after the defer below has closed f: on failure, remove the destination rather
+	// Registered before the defer below, so it runs after that has closed f: on failure, remove the destination rather
 	// than leave a truncated, empty, or incorrectly-permissioned file behind.
 	defer func() {
 		if err != nil {
@@ -189,15 +201,9 @@ func fileCopy(src, dst string, srcMode, mask fs.FileMode) (err error) {
 			}
 		}
 	}()
-	var s *os.File
-	if s, err = os.Open(src); err != nil {
-		err = errs.Wrap(err)
-		return err
-	}
 	if _, err = io.Copy(f, s); err != nil {
 		err = errs.Wrap(err)
 	}
-	xio.CloseIgnoringErrors(s)
 	return err
 }
 
@@ -227,14 +233,15 @@ func dirCopy(srcDir, dstDir string, srcMode, mask fs.FileMode) (err error) {
 		}
 		src := joinPath(srcDir, name)
 		dst := joinPath(dstDir, name)
-		// Unlike the top-level destination, a symlink here wasn't chosen by the caller and could lead anywhere, even
-		// into the source, overwriting its files or copying a directory into its own subtree without end.
+		// Unlike the top-level destination, a link here wasn't chosen by the caller and could lead anywhere, even into
+		// the source, overwriting its files or copying a directory into its own subtree without end.
 		if fi.Mode()&os.ModeSymlink == 0 {
-			if dstInfo, dstErr := os.Lstat(dst); dstErr == nil && dstInfo.Mode()&os.ModeSymlink != 0 {
-				return errs.Newf("cannot copy %s onto symlink %s", src, dst)
+			if dstInfo, dstErr := os.Lstat(dst); dstErr == nil &&
+				(dstInfo.Mode()&os.ModeSymlink != 0 || isJunction(dstInfo)) {
+				return errs.Newf("cannot copy %s onto link %s", src, dst)
 			}
 		}
-		if err = generalCopy(src, dst, fi.Mode(), mask); err != nil {
+		if err = generalCopy(src, dst, fi, mask); err != nil {
 			return err
 		}
 	}
@@ -258,12 +265,23 @@ func linkCopy(src, dst string, mask fs.FileMode) error {
 	if err = mkdirParents(dst, mask); err != nil {
 		return err
 	}
-	// os.Symlink fails with EEXIST if dst exists, so remove it first to match the overwrite behavior of the
-	// regular-file path (which opens with O_TRUNC).
-	if err = os.Remove(dst); err != nil && !os.IsNotExist(err) {
+	// Create the link under a temporary name in dst's directory first, so dst is left in place if the link can't be
+	// created, as on Windows without the symlink privilege or Developer Mode. Then replace dst, matching the overwrite
+	// behavior of the regular-file path, removing it first, as os.Rename can't replace a directory, or on Windows a
+	// link to one.
+	i := len(dst)
+	for i > len(filepath.VolumeName(dst)) && !os.IsPathSeparator(dst[i-1]) {
+		i--
+	}
+	tmp := dst[:i] + "link" + rand.Text()
+	if err = os.Symlink(s, tmp); err != nil {
 		return errs.Wrap(err)
 	}
-	if err = os.Symlink(s, dst); err != nil {
+	if err = os.Remove(dst); err == nil || os.IsNotExist(err) {
+		err = os.Rename(tmp, dst)
+	}
+	if err != nil {
+		_ = os.Remove(tmp) //nolint:errcheck // best-effort cleanup; the original error is what matters
 		return errs.Wrap(err)
 	}
 	return nil
@@ -280,20 +298,22 @@ func resolvesThrough(path string, info fs.FileInfo) bool {
 	return err == nil && found
 }
 
-// walkPath follows path as the OS does, resolving its symlinks and applying each ".." to the directory reached so far
-// rather than lexically, which differ when a symlink precedes it. Windows, though, removes ".." elements lexically,
-// from path and from each symlink's target, before following any symlink in them. If mkdirs is true, anything not
-// found is taken to be a directory still to be created; otherwise, the walk fails, as the OS would, when more of the
-// path follows anything not found or known not to be a directory. visit, if not nil, is called with what is found at
-// each step, symlinks included, or nil if nothing is, and stops the walk by returning true. Otherwise, the absolute,
-// symlink-free path that path leads to is returned.
+// walkPath follows path as the OS does, resolving its symlinks, and on Windows its junctions, to the targets readLink
+// gives, and applying each ".." to the directory reached so far rather than lexically, which differ when a symlink
+// precedes it. Windows, though, removes ".." elements lexically, from path and from each relative symlink target,
+// before following any symlink in them, failing if one in a target leads above the volume root. If mkdirs is true,
+// anything not found is taken to be a directory still to be created; otherwise, the walk fails, as the OS would, when
+// more of the path follows anything not found or known not to be a directory. visit, if not nil, is called with what is
+// found at each step, symlinks included, or nil if nothing is, and stops the walk by returning true. Otherwise, the
+// absolute, symlink-free path that path leads to is returned. On Windows, the walk is in the \\?\ form absPath gives,
+// which keeps Win32 from stripping a trailing dot or space from the last name of each path looked up.
 func walkPath(path string, mkdirs bool, visit func(fs.FileInfo) bool) (string, error) {
 	abs, err := absPath(path)
 	if err != nil {
 		return "", errs.Wrap(err)
 	}
 	sep := string(filepath.Separator)
-	vol := filepath.VolumeName(abs)
+	vol := volumeName(abs)
 	done, rest := vol+sep, abs[len(vol):] // the resolved, symlink-free part of the path and the part still to resolve
 	for links := 0; rest != ""; {
 		var name string
@@ -302,7 +322,12 @@ func walkPath(path string, mkdirs bool, visit func(fs.FileInfo) bool) (string, e
 		case "", ".":
 			continue
 		case "..":
-			done = filepath.Dir(done)
+			if len(done) > len(vol)+1 {
+				done = done[:max(strings.LastIndex(done, sep), len(vol)+1)]
+			} else if runtime.GOOS == WindowsOS {
+				// This ".." is from a relative link target, as absPath removed those in path.
+				return "", errs.Newf("a symlink in %s leads above the volume root", path)
+			}
 			continue
 		}
 		p := filepath.Join(done, name)
@@ -313,11 +338,19 @@ func walkPath(path string, mkdirs bool, visit func(fs.FileInfo) bool) (string, e
 		if visit != nil && visit(fi) {
 			return p, nil
 		}
-		if fi == nil || fi.Mode()&os.ModeSymlink == 0 {
-			// Lstat reports a Windows junction as irregular rather than as a directory.
+		var target string
+		var isLink bool
+		if fi != nil {
+			if target, isLink, err = readLink(p, fi); err != nil {
+				return "", errs.Wrap(err)
+			}
+		}
+		if !isLink {
+			// Lstat reports some Windows reparse points as irregular rather than as directories, even when they are.
 			if !mkdirs && rest != "" && (fi == nil || (!fi.IsDir() && fi.Mode()&os.ModeIrregular == 0)) {
 				if lstatErr == nil {
-					lstatErr = &fs.PathError{Op: "lstat", Path: p + sep + rest, Err: syscall.ENOTDIR}
+					next, _, _ := strings.Cut(rest, sep)
+					lstatErr = &fs.PathError{Op: "lstat", Path: p + sep + next, Err: syscall.ENOTDIR}
 				}
 				return "", errs.Wrap(lstatErr)
 			}
@@ -328,15 +361,10 @@ func walkPath(path string, mkdirs bool, visit func(fs.FileInfo) bool) (string, e
 		if links > 255 {
 			return "", errs.Newf("too many symlinks in %s", path)
 		}
-		var target string
-		if target, err = os.Readlink(p); err != nil {
-			return "", errs.Wrap(err)
-		}
-		if runtime.GOOS == WindowsOS {
-			target = filepath.Clean(target)
-		}
-		// A target rooted without a volume, as Windows allows, stays on the volume reached so far.
-		if v := filepath.VolumeName(target); v != "" || (target != "" && os.IsPathSeparator(target[0])) {
+		// readLink gives an absolute target with a leading separator, which restarts the walk at its root. A relative
+		// one goes on from the link's directory, even if its first name looks like a drive, such as "C:x".
+		if target != "" && os.IsPathSeparator(target[0]) {
+			v := volumeName(target)
 			if v != "" {
 				vol = v
 			}

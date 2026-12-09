@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/richardwilkes/toolbox/v2/check"
@@ -195,13 +196,26 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 		},
 	}
 	for _, tc := range []struct {
-		name    string
-		links   map[string]string // Symlinks to create, mapped to their targets.
-		fifo    string            // A FIFO to create, if not "".
-		write   string
-		want    string // The file that must receive the data, or "" if the write must fail.
-		windows string // If not "", want on Windows, which removes ".." elements from a symlink's target lexically.
-		posix   bool   // Windows removes ".." elements lexically.
+		name string
+		// Symlinks to create, mapped to their targets, in which "{above-root}" is a relative path leading from the test
+		// directory to one level above its volume root, then back down to the test directory.
+		links map[string]string
+		// Junctions to create, only on Windows, mapped to the substitute names stored in them, in which "{dir}" is the
+		// test directory.
+		junctions map[string]string
+		// Symlinks to files to create, only on Windows, from raw reparse data, mapped to the substitute names stored in
+		// them, in which "{dir}" is as for junctions, "{device-dir}" is the test directory on the NT device its drive
+		// stands for, "{drive}" and "{dir-from-root}" are its drive and its path from the root, and "{share-dir}" is
+		// its UNC path through its drive's admin share on localhost, without the leading `\\`.
+		rawLinks map[string]string
+		fifo     string // A FIFO to create, if not "".
+		write    string // The path to write, in which "{dir-from-root}" is the test directory's path from the root.
+		want     string // The file that must receive the data, or "" if the write must fail.
+		windows  string // If not "", want on Windows, which removes ".." elements from a symlink's target lexically.
+		posix    bool   // Windows removes ".." elements lexically.
+		winFail  bool   // Windows fails a link target that leads above the volume root or has an inner empty element.
+		relative bool   // Whether rawLinks have SYMLINK_FLAG_RELATIVE set.
+		share    bool   // rawLinks use "{share-dir}", so the case fails if the admin share can't be reached.
 	}{
 		{name: "existing", links: map[string]string{"link.txt": "sub/real.txt"}, write: "link.txt", want: "sub/real.txt"},
 		{name: "dangling", links: map[string]string{"link.txt": "sub/new.txt"}, write: "link.txt", want: "sub/new.txt"},
@@ -235,36 +249,194 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 			write:   "link.txt",
 			windows: "sub/new.txt",
 		},
+		{
+			name:    "dotdot above root in link target",
+			links:   map[string]string{"link.txt": "{above-root}/new.txt"},
+			write:   "link.txt",
+			want:    "new.txt",
+			winFail: true,
+		},
+		{
+			name:  "trailing separator in link target",
+			links: map[string]string{"link.txt": "sub/real.txt/"},
+			write: "link.txt",
+		},
+		{
+			name:  "trailing separator in dir link target",
+			links: map[string]string{"link": "sub/"},
+			write: "link/real.txt",
+			want:  "sub/real.txt",
+		},
+		{
+			name:  "volume root as link target",
+			links: map[string]string{"link": "/"},
+			write: "link/{dir-from-root}/new.txt",
+			want:  "new.txt",
+		},
+		{
+			name:    "empty element in link target",
+			links:   map[string]string{"link.txt": "sub//real.txt"},
+			write:   "link.txt",
+			want:    "sub/real.txt",
+			winFail: true,
+		},
+		{
+			name:      "dotdot in link target after junction",
+			junctions: map[string]string{"junction": `\??\{dir}\sub\inner`},
+			links:     map[string]string{"sub/inner/link.txt": "../new.txt"},
+			write:     "junction/link.txt",
+			want:      "sub/new.txt",
+		},
+		{
+			name:      "junction target without NT prefix",
+			junctions: map[string]string{"junction": `{dir}\sub`},
+			write:     "junction/real.txt",
+		},
+		{
+			name:      "junction target with Win32 prefix",
+			junctions: map[string]string{"junction": `\\?\{dir}\sub`},
+			write:     "junction/real.txt",
+		},
+		{
+			name:      "trailing separator in junction target",
+			junctions: map[string]string{"junction": `\??\{dir}\sub\`},
+			write:     "junction/real.txt",
+			want:      "sub/real.txt",
+		},
+		{
+			name:     "empty element in absolute link target",
+			rawLinks: map[string]string{"link.txt": `\??\{dir}\sub\\real.txt`},
+			write:    "link.txt",
+		},
+		{
+			name:     "dotdot in absolute link target",
+			rawLinks: map[string]string{"link.txt": `\??\{dir}\sub\inner\..\real.txt`},
+			write:    "link.txt",
+		},
+		{
+			name:     "dot in absolute link target",
+			rawLinks: map[string]string{"link.txt": `\??\{dir}\sub\.\real.txt`},
+			write:    "link.txt",
+		},
+		{
+			name:     "NT device path as link target",
+			rawLinks: map[string]string{"link.txt": `{device-dir}\sub\real.txt`},
+			write:    "link.txt",
+			want:     "sub/real.txt",
+		},
+		{
+			name:     "NT path under GLOBAL?? as link target",
+			rawLinks: map[string]string{"link.txt": `\GLOBAL??\{dir}\sub\real.txt`},
+			write:    "link.txt",
+			want:     "sub/real.txt",
+		},
+		{
+			name:     "NT path under DosDevices as link target",
+			rawLinks: map[string]string{"link.txt": `\DosDevices\{dir}\sub\real.txt`},
+			write:    "link.txt",
+			want:     "sub/real.txt",
+		},
+		{
+			name:     "UNC share on the NT device Mup as link target",
+			rawLinks: map[string]string{"link.txt": `\Device\Mup\{share-dir}\sub\real.txt`},
+			share:    true,
+			write:    "link.txt",
+			want:     "sub/real.txt",
+		},
+		{
+			name:     "NT path as relative link target",
+			rawLinks: map[string]string{"link.txt": `\??\{dir}\sub\real.txt`},
+			relative: true,
+			write:    "link.txt",
+		},
+		{
+			name:     "drive-like first name in relative link target",
+			rawLinks: map[string]string{"link.txt": `{drive}{dir-from-root}\sub\real.txt`},
+			relative: true,
+			write:    "link.txt",
+		},
+		{
+			name:     "slash in relative link target",
+			rawLinks: map[string]string{"link.txt": "sub/real.txt"},
+			relative: true,
+			write:    "link.txt",
+		},
+		{
+			name:     "slash in relative link target name removed by dotdot",
+			rawLinks: map[string]string{"link.txt": `x/y\..\sub\real.txt`},
+			relative: true,
+			write:    "link.txt",
+			want:     "sub/real.txt",
+		},
+		{
+			name:  "trailing space in a name before the last",
+			links: map[string]string{"link": "sub"},
+			write: "link /real.txt",
+		},
+		{
+			name:  "trailing dot in link target",
+			links: map[string]string{"link.txt": "sub/real.txt."},
+			write: "link.txt",
+			want:  "sub/real.txt.",
+		},
 	} {
-		if tc.posix && runtime.GOOS == "windows" {
+		if (tc.posix && runtime.GOOS == "windows") ||
+			((tc.junctions != nil || tc.rawLinks != nil) && runtime.GOOS != "windows") {
 			continue
 		}
 		want := tc.want
 		if tc.windows != "" && runtime.GOOS == "windows" {
 			want = tc.windows
 		}
+		if tc.winFail && runtime.GOOS == "windows" {
+			want = ""
+		}
 		for _, writer := range writers {
 			name := tc.name + " with " + writer.name
 			dir := c.TempDir()
 			// Built without filepath.Join, which would remove ".." elements.
 			path := func(rel string) string { return dir + string(filepath.Separator) + filepath.FromSlash(rel) }
+			resolved, err := filepath.EvalSymlinks(dir)
+			c.NoError(err, name)
+			rel := resolved[len(filepath.VolumeName(resolved))+1:]
+			aboveRoot := strings.Repeat("../", strings.Count(rel, string(filepath.Separator))+2) + filepath.ToSlash(rel)
+			if tc.share {
+				if _, statErr := os.Stat(adminSharePath(t, resolved)); statErr != nil {
+					t.Errorf("%s: the admin share could not be reached: %v", name, statErr)
+					continue
+				}
+			}
 			c.NoError(os.MkdirAll(path("sub/inner"), 0o755))
 			c.NoError(os.WriteFile(path("sub/real.txt"), []byte("original"), 0o644))
 			if tc.fifo != "" {
 				c.NoError(exec.Command("mkfifo", path(tc.fifo)).Run(), name)
 			}
 			for link, target := range tc.links {
+				target = strings.ReplaceAll(target, "{above-root}", aboveRoot)
 				symlinkOrSkip(t, filepath.FromSlash(target), path(link))
 				got, readErr := os.Readlink(path(link))
 				c.NoError(readErr, name)
 				c.Equal(filepath.FromSlash(target), got, "%s: the target %s was created with", name, link)
 			}
-			err := writer.write(path(tc.write))
+			for junction, target := range tc.junctions {
+				createJunction(t, path(junction), strings.ReplaceAll(target, "{dir}", resolved))
+			}
+			for link, target := range tc.rawLinks {
+				replacer := strings.NewReplacer("{dir}", resolved, "{device-dir}", ntDevicePath(t, resolved),
+					"{drive}", filepath.VolumeName(resolved), "{dir-from-root}", rel,
+					"{share-dir}", adminSharePath(t, resolved)[2:])
+				createSymlink(t, path(link), replacer.Replace(target), tc.relative)
+			}
+			err = writer.write(path(strings.ReplaceAll(tc.write, "{dir-from-root}", rel)))
 			if want == "" {
 				c.HasError(err, name)
 			} else {
 				c.NoError(err, name)
-				data, readErr := os.ReadFile(path(want))
+				wantPath := path(want)
+				if runtime.GOOS == "windows" {
+					wantPath = `\\?\` + wantPath // so Win32 doesn't remove a trailing dot from the name
+				}
+				data, readErr := os.ReadFile(wantPath)
 				c.NoError(readErr, name)
 				c.Equal("replacement", string(data), name)
 			}

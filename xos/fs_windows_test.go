@@ -1,0 +1,164 @@
+// Copyright (c) 2016-2026 by Richard A. Wilkes. All rights reserved.
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, version 2.0. If a copy of the MPL was not distributed with
+// this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// This Source Code Form is "Incompatible With Secondary Licenses", as
+// defined by the Mozilla Public License, version 2.0.
+
+package xos_test
+
+import (
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"golang.org/x/sys/windows"
+)
+
+// createJunction creates a junction at link whose substitute name is target, an NT path stored as given.
+func createJunction(t *testing.T, link, target string) {
+	t.Helper()
+	if err := os.Mkdir(link, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setReparsePoint(t, link, windows.IO_REPARSE_TAG_MOUNT_POINT, 0, target)
+}
+
+// createSymlink creates a symlink to a file at link whose substitute name is target, stored as given, with
+// SYMLINK_FLAG_RELATIVE set if relative is true.
+func createSymlink(t *testing.T, link, target string, relative bool) {
+	t.Helper()
+	// Setting a symlink's reparse data directly needs this privilege enabled.
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES, &token); err != nil {
+		t.Fatal(err)
+	}
+	defer token.Close() //nolint:errcheck // nothing was written, so there is nothing to lose
+	privileges := windows.Tokenprivileges{PrivilegeCount: 1}
+	privileges.Privileges[0].Attributes = windows.SE_PRIVILEGE_ENABLED
+	name, err := windows.UTF16PtrFromString("SeCreateSymbolicLinkPrivilege")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = windows.LookupPrivilegeValue(nil, name, &privileges.Privileges[0].Luid); err != nil {
+		t.Fatal(err)
+	}
+	if err = windows.AdjustTokenPrivileges(token, false, &privileges, 0, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(link, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var flags uint32
+	if relative {
+		flags = 1 // SYMLINK_FLAG_RELATIVE
+	}
+	setReparsePoint(t, link, windows.IO_REPARSE_TAG_SYMLINK, flags, target)
+}
+
+// setReparsePoint makes link, an empty file or directory, a reparse point with the given tag whose substitute name is
+// target, stored as given, and whose flags, for a symlink only, are flags.
+func setReparsePoint(t *testing.T, link string, tag, flags uint32, target string) {
+	t.Helper()
+	name, err := windows.UTF16FromString(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// After the tag and the length of what follows the 8-byte header come the offset into the path buffer and the
+	// length of the substitute name and of the print name, left empty, then, for a symlink only, its flags, and finally
+	// the path buffer, holding each name with a terminating NUL.
+	start := 16
+	if tag == windows.IO_REPARSE_TAG_SYMLINK {
+		start = 20
+	}
+	buf := make([]byte, start+2*len(name)+2)
+	le := binary.LittleEndian
+	le.PutUint32(buf, tag)
+	le.PutUint16(buf[4:], uint16(len(buf)-8))
+	le.PutUint16(buf[10:], uint16(2*len(name)-2))
+	le.PutUint16(buf[12:], uint16(2*len(name)))
+	if tag == windows.IO_REPARSE_TAG_SYMLINK {
+		le.PutUint32(buf[16:], flags)
+	}
+	for i, u := range name {
+		le.PutUint16(buf[start+2*i:], u)
+	}
+	linkName, err := windows.UTF16PtrFromString(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(linkName, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h) //nolint:errcheck // the reparse point is set, or the test has failed, by now
+	var n uint32
+	if err = windows.DeviceIoControl(h, windows.FSCTL_SET_REPARSE_POINT, &buf[0], uint32(len(buf)), nil, 0, &n,
+		nil); err != nil {
+		t.Fatal("reparse point could not be set:", err)
+	}
+}
+
+// makeUnreadable keeps the file at path from being opened for reading until the test ends, by holding it open without
+// sharing.
+func makeUnreadable(t *testing.T, path string) {
+	t.Helper()
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING,
+		windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { windows.CloseHandle(h) }) //nolint:errcheck // nothing was written, so there is nothing to lose
+}
+
+// denyCreating replaces the DACL of dir with one that denies everyone FILE_ADD_FILE and FILE_ADD_SUBDIRECTORY, so
+// nothing can be created in it, and grants them all other access to it and, by inheritance, to what is in it.
+func denyCreating(t *testing.T, dir string) {
+	t.Helper()
+	sd, err := windows.SecurityDescriptorFromString("D:P(D;;0x6;;;WD)(A;OICI;FA;;;WD)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const info = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+	if err = windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, info, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// adminSharePath returns path, an absolute path on a drive, as a UNC path through the drive's admin share on
+// localhost.
+func adminSharePath(t *testing.T, path string) string {
+	t.Helper()
+	drive := filepath.VolumeName(path)
+	if len(drive) != 2 {
+		t.Fatalf("%s is not on a drive", path)
+	}
+	return `\\localhost\` + drive[:1] + "$" + path[len(drive):]
+}
+
+// ntDevicePath returns path, an absolute path on a drive, with the drive replaced by the NT device it stands for.
+func ntDevicePath(t *testing.T, path string) string {
+	t.Helper()
+	drive := filepath.VolumeName(path)
+	name, err := windows.UTF16PtrFromString(drive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]uint16, windows.MAX_PATH)
+	if _, err = windows.QueryDosDevice(name, &buf[0], uint32(len(buf))); err != nil {
+		t.Fatal(err)
+	}
+	return windows.UTF16ToString(buf) + path[len(drive):]
+}

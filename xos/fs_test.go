@@ -146,12 +146,9 @@ func TestCopy(t *testing.T) {
 	c.Equal(string(content), string(copiedContent))
 
 	// Copying a file onto itself, by its own path or through a link to it, leaves it intact.
-	sameFiles := []string{srcFile, filepath.Join(tmpDir, "src-hardlink.txt")}
+	sameFiles := []string{srcFile, filepath.Join(tmpDir, "src-hardlink.txt"), filepath.Join(tmpDir, "src-symlink.txt")}
 	c.NoError(os.Link(srcFile, sameFiles[1]))
-	if runtime.GOOS != xos.WindowsOS {
-		sameFiles = append(sameFiles, filepath.Join(tmpDir, "src-symlink.txt"))
-		c.NoError(os.Symlink(srcFile, sameFiles[2]))
-	}
+	symlinkOrSkip(t, srcFile, sameFiles[2])
 	for _, same := range sameFiles {
 		c.NoError(xos.Copy(srcFile, same))
 		copiedContent, err = os.ReadFile(srcFile)
@@ -183,14 +180,14 @@ func TestCopy(t *testing.T) {
 	}
 
 	// Copying a directory into its own subtree, directly or through a symlink, fails without creating anything.
-	intoSelf := []string{filepath.Join(srcDir, "sub")}
-	if runtime.GOOS != xos.WindowsOS {
-		srcDirLink := filepath.Join(tmpDir, "srcdir-link")
-		c.NoError(os.Symlink(srcDir, srcDirLink))
+	srcDirLink := filepath.Join(tmpDir, "srcdir-link")
+	c.NoError(os.Symlink(srcDir, srcDirLink))
+	intoSelf := []string{filepath.Join(srcDir, "sub"), filepath.Join(srcDirLink, "sub")}
+	if runtime.GOOS != xos.WindowsOS { // Windows removes the ".." lexically
 		c.NoError(os.Mkdir(filepath.Join(srcDir, "deep"), 0o755))
 		srcDeepLink := filepath.Join(tmpDir, "srcdir-deep-link")
 		c.NoError(os.Symlink(filepath.Join(srcDir, "deep"), srcDeepLink))
-		intoSelf = append(intoSelf, filepath.Join(srcDirLink, "sub"), srcDeepLink+"/../sub")
+		intoSelf = append(intoSelf, srcDeepLink+"/../sub")
 	}
 	for _, dst := range intoSelf {
 		c.HasError(xos.Copy(srcDir, dst), dst)
@@ -198,25 +195,50 @@ func TestCopy(t *testing.T) {
 	}
 
 	// A symlink nested in an existing destination is not copied through, as it may lead back into the source.
-	if runtime.GOOS != xos.WindowsOS {
-		c.NoError(os.MkdirAll(filepath.Join(srcDir, "x", "y"), 0o755))
-		c.NoError(os.WriteFile(filepath.Join(srcDir, "y.txt"), []byte("y"), 0o644))
-		for _, one := range []struct{ name, target string }{
-			{name: "x", target: filepath.Join("x", "y")},
-			{name: "file.txt", target: "y.txt"},
-		} {
-			linkedDst := filepath.Join(tmpDir, "linked-dst-"+one.name)
-			c.NoError(os.Mkdir(linkedDst, 0o755))
-			c.NoError(os.Symlink(filepath.Join(srcDir, one.target), filepath.Join(linkedDst, one.name)))
-			c.HasError(xos.Copy(srcDir, linkedDst), one.name)
-		}
-		c.False(xos.IsDir(filepath.Join(srcDir, "x", "y", "y")))
-		copiedContent, err = os.ReadFile(filepath.Join(srcDir, "y.txt"))
+	c.NoError(os.MkdirAll(filepath.Join(srcDir, "x", "y"), 0o755))
+	c.NoError(os.WriteFile(filepath.Join(srcDir, "y.txt"), []byte("y"), 0o644))
+	for _, one := range []struct{ name, target string }{
+		{name: "x", target: filepath.Join("x", "y")},
+		{name: "file.txt", target: "y.txt"},
+	} {
+		linkedDst := filepath.Join(tmpDir, "linked-dst-"+one.name)
+		c.NoError(os.Mkdir(linkedDst, 0o755))
+		c.NoError(os.Symlink(filepath.Join(srcDir, one.target), filepath.Join(linkedDst, one.name)))
+		c.HasError(xos.Copy(srcDir, linkedDst), one.name)
+	}
+	c.False(xos.IsDir(filepath.Join(srcDir, "x", "y", "y")))
+	copiedContent, err = os.ReadFile(filepath.Join(srcDir, "y.txt"))
+	c.NoError(err)
+	c.Equal("y", string(copiedContent))
+
+	// A junction is not copied, leaving the file it would replace intact, and one nested in an existing destination is
+	// not copied through, leaving what it leads to intact.
+	if runtime.GOOS == xos.WindowsOS {
+		outside := filepath.Join(tmpDir, "outside")
+		c.NoError(os.Mkdir(outside, 0o755))
+		c.NoError(os.WriteFile(filepath.Join(outside, "f.txt"), []byte("outside"), 0o644))
+		junction := filepath.Join(tmpDir, "junction")
+		createJunction(t, junction, `\??\`+outside)
+		dstFile = filepath.Join(tmpDir, "junction-copy.txt")
+		c.NoError(os.WriteFile(dstFile, content, 0o644))
+		c.HasError(xos.Copy(junction, dstFile))
+		copiedContent, err = os.ReadFile(dstFile)
 		c.NoError(err)
-		c.Equal("y", string(copiedContent))
+		c.Equal(string(content), string(copiedContent))
+
+		junctionSrc := filepath.Join(tmpDir, "junction-src")
+		c.NoError(os.MkdirAll(filepath.Join(junctionSrc, "a"), 0o755))
+		c.NoError(os.WriteFile(filepath.Join(junctionSrc, "a", "f.txt"), []byte("new"), 0o644))
+		junctionDst := filepath.Join(tmpDir, "junction-dst")
+		c.NoError(os.Mkdir(junctionDst, 0o755))
+		createJunction(t, filepath.Join(junctionDst, "a"), `\??\`+outside)
+		c.HasError(xos.Copy(junctionSrc, junctionDst))
+		copiedContent, err = os.ReadFile(filepath.Join(outside, "f.txt"))
+		c.NoError(err)
+		c.Equal("outside", string(copiedContent))
 	}
 
-	if runtime.GOOS != xos.WindowsOS { // Windows doesn't support symlinks without special permissions enabled first
+	if runtime.GOOS != xos.WindowsOS { // TestCopySymlinkReplacesDestinationAndCreatesParents covers this on Windows
 		srcLink := filepath.Join(tmpDir, "link.txt")
 		dstLink := filepath.Join(tmpDir, "copylink.txt")
 		c.NoError(os.Symlink(srcFile, srcLink))
@@ -315,50 +337,39 @@ func TestCopyWithMaskClearingOwnerWrite(t *testing.T) {
 	c.Equal("file.txt", target)
 }
 
-// TestCopyRemovesDestinationOnError verifies that a failed file copy does not leave a partial, empty, or truncated
-// destination behind. The destination is opened with O_CREATE|O_TRUNC before the source is opened, so if the source
-// cannot be read the (now empty) destination must be removed rather than left in place.
-func TestCopyRemovesDestinationOnError(t *testing.T) {
-	if runtime.GOOS == xos.WindowsOS {
-		t.Skip("POSIX permission semantics not applicable on Windows")
-	}
-	if os.Geteuid() == 0 {
-		t.Skip("root bypasses permission checks, so the unreadable-source scenario cannot be exercised")
-	}
+// TestCopyUnreadableSourceLeavesDestination verifies that a file copy whose source can't be opened creates no
+// destination and leaves an existing one intact.
+func TestCopyUnreadableSourceLeavesDestination(t *testing.T) {
 	c := check.New(t)
 
 	tmpDir := t.TempDir()
 	srcFile := filepath.Join(tmpDir, "unreadable-src.txt")
 	c.NoError(os.WriteFile(srcFile, []byte("payload"), 0o644))
-	// Make the source unreadable so os.Open fails only after the destination has already been created and truncated.
-	c.NoError(os.Chmod(srcFile, 0o000))
+	makeUnreadable(t, srcFile)
 
-	// Destination does not exist yet: the empty file created during the failed copy must be cleaned up.
 	dstFile := filepath.Join(tmpDir, "dst.txt")
 	c.HasError(xos.Copy(srcFile, dstFile))
 	c.False(xos.FileExists(dstFile))
 
-	// Destination already exists: it is truncated when opened, so a subsequent failure must remove it rather than leave
-	// a truncated, empty file behind.
 	c.NoError(os.WriteFile(dstFile, []byte("existing content"), 0o644))
 	c.HasError(xos.Copy(srcFile, dstFile))
-	c.False(xos.FileExists(dstFile))
+	content, err := os.ReadFile(dstFile)
+	c.NoError(err)
+	c.Equal("existing content", string(content))
 }
 
 // TestCopySymlinkReplacesDestinationAndCreatesParents verifies that copying a symlink overwrites an existing
 // destination other than one it resolves through, matching the overwrite behavior of the regular-file path and making
-// tree copies containing symlinks idempotent, and that it creates any missing parent directories of the destination.
+// tree copies containing symlinks idempotent, that it leaves the destination in place if the link can't be created
+// there, and that it creates any missing parent directories of the destination.
 func TestCopySymlinkReplacesDestinationAndCreatesParents(t *testing.T) {
-	if runtime.GOOS == xos.WindowsOS {
-		t.Skip("symlinks not supported without special permissions on Windows")
-	}
 	c := check.New(t)
 
 	tmpDir := t.TempDir()
 	target := filepath.Join(tmpDir, "target.txt")
 	c.NoError(os.WriteFile(target, []byte("content"), 0o644))
 	srcLink := filepath.Join(tmpDir, "src-link")
-	c.NoError(os.Symlink(target, srcLink))
+	symlinkOrSkip(t, target, srcLink)
 
 	// Destination is an existing symlink pointing elsewhere (the re-copy / idempotency case).
 	otherTarget := filepath.Join(tmpDir, "other.txt")
@@ -379,14 +390,41 @@ func TestCopySymlinkReplacesDestinationAndCreatesParents(t *testing.T) {
 	c.Equal(target, got)
 
 	// Destination is a file the source only appears to lead to, as the OS fails at the regular file before the "..".
-	behindFile := filepath.Join(tmpDir, "behind-file")
-	c.NoError(os.WriteFile(behindFile, []byte("existing"), 0o644))
-	brokenLink := filepath.Join(tmpDir, "broken-link")
-	c.NoError(os.Symlink("target.txt/../behind-file", brokenLink))
-	c.NoError(xos.Copy(brokenLink, behindFile))
-	got, err = os.Readlink(behindFile)
-	c.NoError(err)
-	c.Equal("target.txt/../behind-file", got)
+	// Windows removes the ".." lexically, so there it does lead to the file, as TestCopySymlinkResolvesTargetAsOSDoes
+	// checks.
+	if runtime.GOOS != xos.WindowsOS {
+		behindFile := filepath.Join(tmpDir, "behind-file")
+		c.NoError(os.WriteFile(behindFile, []byte("existing"), 0o644))
+		brokenLink := filepath.Join(tmpDir, "broken-link")
+		c.NoError(os.Symlink("target.txt/../behind-file", brokenLink))
+		c.NoError(xos.Copy(brokenLink, behindFile))
+		got, err = os.Readlink(behindFile)
+		c.NoError(err)
+		c.Equal("target.txt/../behind-file", got)
+	}
+
+	// Destination is an empty directory named with a trailing separator, where no link can be created.
+	emptyDir := filepath.Join(tmpDir, "empty-dir")
+	c.NoError(os.Mkdir(emptyDir, 0o755))
+	c.HasError(xos.Copy(srcLink, emptyDir+string(filepath.Separator)))
+	entries, err := os.ReadDir(emptyDir)
+	c.NoError(err, "the destination must be left in place")
+	c.Equal(0, len(entries), "the destination must be left as it was")
+
+	// Destination is a file that can be removed, in a directory where no link can be created, which the test sets up
+	// only on Windows.
+	if runtime.GOOS == xos.WindowsOS {
+		lockedDir := filepath.Join(tmpDir, "locked")
+		c.NoError(os.Mkdir(lockedDir, 0o755))
+		lockedFile := filepath.Join(lockedDir, "file.txt")
+		c.NoError(os.WriteFile(lockedFile, []byte("existing"), 0o644))
+		denyCreating(t, lockedDir)
+		c.HasError(xos.Copy(srcLink, lockedFile))
+		var data []byte
+		data, err = os.ReadFile(lockedFile)
+		c.NoError(err, "the destination must be left in place")
+		c.Equal("existing", string(data), "the destination must be left as it was")
+	}
 
 	// Destination's parent directories do not exist yet.
 	dstNested := filepath.Join(tmpDir, "sub", "nested", "dst-link")
@@ -419,11 +457,18 @@ func TestCopySymlinkReplacesDestinationAndCreatesParents(t *testing.T) {
 	c.NoError(os.Mkdir(filepath.Join(tmpDir, "real", "deep"), 0o755))
 	c.NoError(os.Symlink(filepath.Join("real", "deep"), filepath.Join(tmpDir, "deep-link")))
 	c.NoError(os.Symlink(filepath.Join("..", "chain2"), filepath.Join(tmpDir, "real", "up-link")))
-	for _, one := range []struct{ src, dst, dstTarget string }{
+	for _, one := range []struct {
+		src, dst, dstTarget string
+		posix               bool // Windows removes the ".." lexically, so src doesn't exist there.
+	}{
 		{src: "chain1", dst: "chain2", dstTarget: "target.txt"},
 		{src: "via-dir-link", dst: "dir-link", dstTarget: "real"},
-		{src: "deep-link/../up-link", dst: "chain2", dstTarget: "target.txt"}, // ".." leads from real/deep to real
+		// The ".." leads from real/deep to real.
+		{src: "deep-link/../up-link", dst: "chain2", dstTarget: "target.txt", posix: true},
 	} {
+		if one.posix && runtime.GOOS == xos.WindowsOS {
+			continue
+		}
 		c.HasError(xos.Copy(tmpDir+"/"+one.src, filepath.Join(tmpDir, one.dst)), one.src)
 		got, err = os.Readlink(filepath.Join(tmpDir, one.dst))
 		c.NoError(err, one.src)
