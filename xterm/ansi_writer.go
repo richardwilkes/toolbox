@@ -11,11 +11,15 @@ package xterm
 
 import (
 	"io"
+	"os"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/richardwilkes/toolbox/v2/errs"
+	"github.com/richardwilkes/toolbox/v2/xunicode"
 )
 
 var (
@@ -25,8 +29,12 @@ var (
 )
 
 // ansiSequenceMatcher matches ANSI CSI escape sequences (ESC [ followed by parameter bytes, intermediate bytes, and a
-// final byte in the range '@' to '~') so their zero-width bytes aren't counted when measuring visible text width.
-var ansiSequenceMatcher = regexp.MustCompile(`\033\[[0-9;?]*[\x20-\x2f]*[\x40-\x7e]`)
+// final byte in the range '@' to '~'), OSC escape sequences (ESC ] followed by a string terminated by BEL or ESC \),
+// and DCS, SOS, PM and APC escape sequences (ESC P, X, ^ or _ followed by a string terminated by ESC \) so their
+// zero-width bytes aren't counted when measuring visible text width.
+var ansiSequenceMatcher = regexp.MustCompile(
+	`\033\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\033\][^\a\033]*(?:\a|\033\\)|\033[PX^_][^\033]*\033\\`,
+)
 
 // AnsiWriter provides support for ANSI terminal escape sequences.
 type AnsiWriter struct {
@@ -83,7 +91,7 @@ func (a *AnsiWriter) Left(count int) {
 	a.writeString(a.kind.Left(count))
 }
 
-// Position the cursor at 'row' and 'column'. Both values are 1-based.
+// Position the cursor at 'row' and 'column'. Both values are 1-based; values less than 1 are treated as 1.
 func (a *AnsiWriter) Position(row, column int) {
 	a.writeString(a.kind.Position(row, column))
 }
@@ -457,35 +465,62 @@ func (a *AnsiWriter) writeByte(c byte) {
 }
 
 // WrapText writes 'prefix' followed by 'text' word-wrapped to the width of the underlying terminal, with continuation
-// lines indented to the visible width of 'prefix'.
+// lines indented to the visible width of 'prefix'. Tabs in 'prefix' and leading tabs on each line of 'text' are
+// measured with tab stops every $TABSIZE columns, or 8 if TABSIZE is unset or not a positive integer.
 func (a *AnsiWriter) WrapText(prefix, text string) {
 	a.writeString(prefix)
+	tabSize, err := strconv.Atoi(os.Getenv("TABSIZE"))
+	if err != nil || tabSize < 1 {
+		tabSize = 8
+	}
 	avail, _ := Size(a.w)
-	prefixLength := utf8.RuneCountInString(ansiSequenceMatcher.ReplaceAllString(prefix, ""))
+	prefixLength := visibleWidth(prefix, tabSize)
 	avail -= 1 + prefixLength
 	if avail < 1 {
 		avail = 1
 	}
 	indent := strings.Repeat(" ", prefixLength)
-	for line := range strings.SplitSeq(text, "\n") {
+	for i, line := range strings.Split(text, "\n") {
+		if i != 0 && line != "" {
+			a.writeString(indent)
+		}
 		remaining := avail
-		for _, ch := range line {
-			if ch == ' ' {
-				a.writeByte(' ')
-				remaining--
-			} else {
+		col := prefixLength
+		var start int
+		for start < len(line) {
+			if ch := line[start]; ch == ' ' || ch == '\t' {
+				width := 1
+				if ch == '\t' {
+					width = tabSize - col%tabSize
+				}
+				col += width
+				remaining -= width
+				start++
+				continue
+			}
+			if line[start] != '\033' {
 				break
 			}
+			loc := ansiSequenceMatcher.FindStringIndex(line[start:])
+			if len(loc) == 0 || loc[0] != 0 {
+				break
+			}
+			start += loc[1]
 		}
-		for i, token := range strings.Fields(line) {
-			length := utf8.RuneCountInString(ansiSequenceMatcher.ReplaceAllString(token, "")) + 1
-			if i != 0 {
-				if length > remaining {
+		a.writeString(line[:start])
+		for j, token := range words(line[start:]) {
+			length := visibleWidth(token, tabSize)
+			if j != 0 {
+				// A zero-width word with no room left for its space joins the line without it, rather than starting a
+				// new one.
+				switch {
+				case 1+length <= remaining:
+					a.writeByte(' ')
+					remaining--
+				case length != 0:
 					a.writeByte('\n')
 					a.writeString(indent)
 					remaining = avail
-				} else {
-					a.writeByte(' ')
 				}
 			}
 			a.writeString(token)
@@ -493,4 +528,50 @@ func (a *AnsiWriter) WrapText(prefix, text string) {
 		}
 		a.writeByte('\n')
 	}
+}
+
+// words splits 'line' around runs of white space other than no-break spaces, without splitting the ANSI escape
+// sequences ansiSequenceMatcher matches.
+func words(line string) []string {
+	var result []string
+	seqs := ansiSequenceMatcher.FindAllStringIndex(line, -1)
+	start := -1
+	for i := 0; i < len(line); {
+		if len(seqs) != 0 && i == seqs[0][0] {
+			if start < 0 {
+				start = i
+			}
+			i = seqs[0][1]
+			seqs = seqs[1:]
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(line[i:])
+		if unicode.IsSpace(r) && r != '\u00a0' && r != '\u2007' && r != '\u202f' {
+			if start >= 0 {
+				result = append(result, line[start:i])
+				start = -1
+			}
+		} else if start < 0 {
+			start = i
+		}
+		i += size
+	}
+	if start >= 0 {
+		result = append(result, line[start:])
+	}
+	return result
+}
+
+// visibleWidth returns the number of terminal columns 's' occupies when written from column 0, ignoring the ANSI
+// escape sequences ansiSequenceMatcher matches and advancing tabs to the next multiple of 'tabSize'.
+func visibleWidth(s string, tabSize int) int {
+	var n int
+	for _, r := range ansiSequenceMatcher.ReplaceAllString(s, "") {
+		if r == '\t' {
+			n += tabSize - n%tabSize
+		} else {
+			n += xunicode.RuneWidth(r)
+		}
+	}
+	return n
 }

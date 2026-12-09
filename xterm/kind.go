@@ -10,12 +10,11 @@
 package xterm
 
 import (
-	"math"
 	"strconv"
 )
 
 // Kind represents the kind of terminal in use. Its methods return the escape sequence for the described operation, or
-// an empty string if the kind doesn't support it.
+// an empty string if the kind doesn't support it. Values outside the range Dumb to Color24 behave as Dumb.
 type Kind int
 
 // Possible terminal kinds.
@@ -39,7 +38,7 @@ var ansi256ToAnsi16 = []uint8{
 	// 6x6x6 color cube
 	30, 30, 30, 34, 34, 34, 30, 30, 34, 34, 34, 34, 32, 32, 90, 34, 34, 34,
 	32, 32, 36, 36, 36, 36, 32, 32, 36, 36, 36, 36, 32, 32, 92, 36, 36, 36,
-	30, 30, 30, 34, 34, 34, 30, 30, 90, 34, 34, 34, 32, 90, 90, 90, 94, 94,
+	30, 30, 30, 34, 34, 34, 30, 90, 90, 34, 34, 34, 32, 90, 90, 90, 94, 94,
 	32, 32, 90, 36, 36, 94, 32, 32, 92, 36, 36, 96, 32, 92, 92, 92, 96, 96,
 	30, 30, 90, 90, 34, 94, 31, 90, 90, 90, 94, 94, 90, 90, 90, 90, 94, 94,
 	33, 90, 90, 90, 94, 94, 33, 92, 92, 92, 96, 96, 92, 92, 92, 92, 96, 96,
@@ -54,6 +53,14 @@ var ansi256ToAnsi16 = []uint8{
 	90, 90, 90, 37, 37, 37, 37, 37, 37, 37, 97, 97,
 }
 
+func (k Kind) usesANSI() bool {
+	return k >= Mono && k <= Color24
+}
+
+func (k Kind) usesColor() bool {
+	return k >= Color4 && k <= Color24
+}
+
 // Bell causes the bell to sound.
 func (k Kind) Bell() string {
 	return "\007"
@@ -61,55 +68,59 @@ func (k Kind) Bell() string {
 
 // Reset colors and styles.
 func (k Kind) Reset() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[m"
 }
 
-// Up moves the cursor up 'count' rows, stopping at the top edge of the screen.
+// Up moves the cursor up 'count' rows, stopping at the top edge of the screen. A 'count' less than 1 yields an empty
+// string.
 func (k Kind) Up(count int) string {
-	if k == Dumb {
+	if !k.usesANSI() || count < 1 {
 		return ""
 	}
 	return start + strconv.Itoa(count) + "A"
 }
 
-// Down moves the cursor down 'count' rows, stopping at the bottom edge of the screen.
+// Down moves the cursor down 'count' rows, stopping at the bottom edge of the screen. A 'count' less than 1 yields an
+// empty string.
 func (k Kind) Down(count int) string {
-	if k == Dumb {
+	if !k.usesANSI() || count < 1 {
 		return ""
 	}
 	return start + strconv.Itoa(count) + "B"
 }
 
-// Right moves the cursor right 'count' columns, stopping at the right edge of the screen.
+// Right moves the cursor right 'count' columns, stopping at the right edge of the screen. A 'count' less than 1 yields
+// an empty string.
 func (k Kind) Right(count int) string {
-	if k == Dumb {
+	if !k.usesANSI() || count < 1 {
 		return ""
 	}
 	return start + strconv.Itoa(count) + "C"
 }
 
-// Left moves the cursor left 'count' columns, stopping at the left edge of the screen.
+// Left moves the cursor left 'count' columns, stopping at the left edge of the screen. A 'count' less than 1 yields an
+// empty string.
 func (k Kind) Left(count int) string {
-	if k == Dumb {
+	if !k.usesANSI() || count < 1 {
 		return ""
 	}
 	return start + strconv.Itoa(count) + "D"
 }
 
-// Position the cursor at 'row' and 'column'. Both values are 1-based.
+// Position the cursor at 'row' and 'column'. Both values are 1-based; values less than 1 are treated as 1.
 func (k Kind) Position(row, column int) string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
-	return start + strconv.Itoa(row) + ";" + strconv.Itoa(column) + "H"
+	return start + strconv.Itoa(max(row, 1)) + ";" + strconv.Itoa(max(column, 1)) + "H"
 }
 
 // Clear clears the screen.
 func (k Kind) Clear() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[2J"
@@ -117,7 +128,7 @@ func (k Kind) Clear() string {
 
 // ClearToStart clears the screen from the cursor to the beginning of the screen.
 func (k Kind) ClearToStart() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[1J"
@@ -125,7 +136,7 @@ func (k Kind) ClearToStart() string {
 
 // ClearToEnd clears the screen from the cursor to the end of the screen.
 func (k Kind) ClearToEnd() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[J"
@@ -133,7 +144,7 @@ func (k Kind) ClearToEnd() string {
 
 // EraseLine clears the current row.
 func (k Kind) EraseLine() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[2K"
@@ -141,7 +152,7 @@ func (k Kind) EraseLine() string {
 
 // EraseLineToStart clears from the cursor position to the start of the current row.
 func (k Kind) EraseLineToStart() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[1K"
@@ -149,7 +160,7 @@ func (k Kind) EraseLineToStart() string {
 
 // EraseLineToEnd clears from the cursor position to the end of the current row.
 func (k Kind) EraseLineToEnd() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[K"
@@ -157,7 +168,7 @@ func (k Kind) EraseLineToEnd() string {
 
 // SavePosition saves the current cursor position.
 func (k Kind) SavePosition() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[s"
@@ -165,7 +176,7 @@ func (k Kind) SavePosition() string {
 
 // RestorePosition restores the previously saved cursor position.
 func (k Kind) RestorePosition() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[u"
@@ -173,7 +184,7 @@ func (k Kind) RestorePosition() string {
 
 // HideCursor makes the cursor invisible.
 func (k Kind) HideCursor() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[?25l"
@@ -181,7 +192,7 @@ func (k Kind) HideCursor() string {
 
 // ShowCursor makes the cursor visible.
 func (k Kind) ShowCursor() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[?25h"
@@ -189,7 +200,7 @@ func (k Kind) ShowCursor() string {
 
 // Bold turns on bold text formatting.
 func (k Kind) Bold() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[1m"
@@ -197,7 +208,7 @@ func (k Kind) Bold() string {
 
 // NoBold turns off bold and dim text formatting.
 func (k Kind) NoBold() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[22m"
@@ -205,7 +216,7 @@ func (k Kind) NoBold() string {
 
 // Dim turns on dim text formatting.
 func (k Kind) Dim() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[2m"
@@ -218,7 +229,7 @@ func (k Kind) NoDim() string {
 
 // Italic turns on italic text formatting.
 func (k Kind) Italic() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[3m"
@@ -226,7 +237,7 @@ func (k Kind) Italic() string {
 
 // NoItalic turns off italic text formatting.
 func (k Kind) NoItalic() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[23m"
@@ -234,7 +245,7 @@ func (k Kind) NoItalic() string {
 
 // Underline turns on underline text formatting.
 func (k Kind) Underline() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[4m"
@@ -242,7 +253,7 @@ func (k Kind) Underline() string {
 
 // NoUnderline turns off underline text formatting.
 func (k Kind) NoUnderline() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[24m"
@@ -250,7 +261,7 @@ func (k Kind) NoUnderline() string {
 
 // Blink turns on blink text formatting.
 func (k Kind) Blink() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[5m"
@@ -258,7 +269,7 @@ func (k Kind) Blink() string {
 
 // NoBlink turns off blink text formatting.
 func (k Kind) NoBlink() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[25m"
@@ -266,7 +277,7 @@ func (k Kind) NoBlink() string {
 
 // Inverse turns on inverse text formatting (foreground and background colors are swapped).
 func (k Kind) Inverse() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[7m"
@@ -274,7 +285,7 @@ func (k Kind) Inverse() string {
 
 // NoInverse turns off inverse text formatting.
 func (k Kind) NoInverse() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[27m"
@@ -282,7 +293,7 @@ func (k Kind) NoInverse() string {
 
 // StrikeThrough turns on strikethrough text formatting.
 func (k Kind) StrikeThrough() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[9m"
@@ -290,7 +301,7 @@ func (k Kind) StrikeThrough() string {
 
 // NoStrikeThrough turns off strikethrough text formatting.
 func (k Kind) NoStrikeThrough() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[29m"
@@ -298,7 +309,7 @@ func (k Kind) NoStrikeThrough() string {
 
 // Overline turns on overline text formatting.
 func (k Kind) Overline() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[53m"
@@ -306,7 +317,7 @@ func (k Kind) Overline() string {
 
 // NoOverline turns off overline text formatting.
 func (k Kind) NoOverline() string {
-	if k == Dumb {
+	if !k.usesANSI() {
 		return ""
 	}
 	return "\033[55m"
@@ -314,7 +325,7 @@ func (k Kind) NoOverline() string {
 
 // Black foreground.
 func (k Kind) Black() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[30m"
@@ -322,7 +333,7 @@ func (k Kind) Black() string {
 
 // Red foreground.
 func (k Kind) Red() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[31m"
@@ -330,7 +341,7 @@ func (k Kind) Red() string {
 
 // Green foreground.
 func (k Kind) Green() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[32m"
@@ -338,7 +349,7 @@ func (k Kind) Green() string {
 
 // Yellow foreground.
 func (k Kind) Yellow() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[33m"
@@ -346,7 +357,7 @@ func (k Kind) Yellow() string {
 
 // Blue foreground.
 func (k Kind) Blue() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[34m"
@@ -354,7 +365,7 @@ func (k Kind) Blue() string {
 
 // Magenta foreground.
 func (k Kind) Magenta() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[35m"
@@ -362,7 +373,7 @@ func (k Kind) Magenta() string {
 
 // Cyan foreground.
 func (k Kind) Cyan() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[36m"
@@ -370,7 +381,7 @@ func (k Kind) Cyan() string {
 
 // White foreground.
 func (k Kind) White() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[37m"
@@ -388,7 +399,7 @@ func (k Kind) Gray() string {
 
 // BrightBlack foreground.
 func (k Kind) BrightBlack() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[90m"
@@ -396,7 +407,7 @@ func (k Kind) BrightBlack() string {
 
 // BrightRed foreground.
 func (k Kind) BrightRed() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[91m"
@@ -404,7 +415,7 @@ func (k Kind) BrightRed() string {
 
 // BrightGreen foreground.
 func (k Kind) BrightGreen() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[92m"
@@ -412,7 +423,7 @@ func (k Kind) BrightGreen() string {
 
 // BrightYellow foreground.
 func (k Kind) BrightYellow() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[93m"
@@ -420,7 +431,7 @@ func (k Kind) BrightYellow() string {
 
 // BrightBlue foreground.
 func (k Kind) BrightBlue() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[94m"
@@ -428,7 +439,7 @@ func (k Kind) BrightBlue() string {
 
 // BrightMagenta foreground.
 func (k Kind) BrightMagenta() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[95m"
@@ -436,7 +447,7 @@ func (k Kind) BrightMagenta() string {
 
 // BrightCyan foreground.
 func (k Kind) BrightCyan() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[96m"
@@ -444,7 +455,7 @@ func (k Kind) BrightCyan() string {
 
 // BrightWhite foreground.
 func (k Kind) BrightWhite() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[97m"
@@ -452,7 +463,7 @@ func (k Kind) BrightWhite() string {
 
 // FgReset resets the foreground color to the default.
 func (k Kind) FgReset() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[39m"
@@ -460,7 +471,7 @@ func (k Kind) FgReset() string {
 
 // BgBlack background.
 func (k Kind) BgBlack() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[40m"
@@ -468,7 +479,7 @@ func (k Kind) BgBlack() string {
 
 // BgRed background.
 func (k Kind) BgRed() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[41m"
@@ -476,7 +487,7 @@ func (k Kind) BgRed() string {
 
 // BgGreen background.
 func (k Kind) BgGreen() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[42m"
@@ -484,7 +495,7 @@ func (k Kind) BgGreen() string {
 
 // BgYellow background.
 func (k Kind) BgYellow() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[43m"
@@ -492,7 +503,7 @@ func (k Kind) BgYellow() string {
 
 // BgBlue background.
 func (k Kind) BgBlue() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[44m"
@@ -500,7 +511,7 @@ func (k Kind) BgBlue() string {
 
 // BgMagenta background.
 func (k Kind) BgMagenta() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[45m"
@@ -508,7 +519,7 @@ func (k Kind) BgMagenta() string {
 
 // BgCyan background.
 func (k Kind) BgCyan() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[46m"
@@ -516,7 +527,7 @@ func (k Kind) BgCyan() string {
 
 // BgWhite background.
 func (k Kind) BgWhite() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[47m"
@@ -534,7 +545,7 @@ func (k Kind) BgGray() string {
 
 // BgBrightBlack background.
 func (k Kind) BgBrightBlack() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[100m"
@@ -542,7 +553,7 @@ func (k Kind) BgBrightBlack() string {
 
 // BgBrightRed background.
 func (k Kind) BgBrightRed() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[101m"
@@ -550,7 +561,7 @@ func (k Kind) BgBrightRed() string {
 
 // BgBrightGreen background.
 func (k Kind) BgBrightGreen() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[102m"
@@ -558,7 +569,7 @@ func (k Kind) BgBrightGreen() string {
 
 // BgBrightYellow background.
 func (k Kind) BgBrightYellow() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[103m"
@@ -566,7 +577,7 @@ func (k Kind) BgBrightYellow() string {
 
 // BgBrightBlue background.
 func (k Kind) BgBrightBlue() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[104m"
@@ -574,7 +585,7 @@ func (k Kind) BgBrightBlue() string {
 
 // BgBrightMagenta background.
 func (k Kind) BgBrightMagenta() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[105m"
@@ -582,7 +593,7 @@ func (k Kind) BgBrightMagenta() string {
 
 // BgBrightCyan background.
 func (k Kind) BgBrightCyan() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[106m"
@@ -590,7 +601,7 @@ func (k Kind) BgBrightCyan() string {
 
 // BgBrightWhite background.
 func (k Kind) BgBrightWhite() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[107m"
@@ -598,7 +609,7 @@ func (k Kind) BgBrightWhite() string {
 
 // BgReset resets the background color to the default.
 func (k Kind) BgReset() string {
-	if k < Color4 {
+	if !k.usesColor() {
 		return ""
 	}
 	return "\033[49m"
@@ -662,17 +673,40 @@ func (k Kind) BgRGB(r, g, b uint8) string {
 
 func rgbToAnsi256(red, green, blue uint8) uint8 {
 	if red == green && green == blue {
-		if red < 8 {
-			return 16
+		// The greyscale ramp (232-255) has levels 8, 18, ..., 238; the cube's greys are 16, 59, 102, 145, 188 and 231.
+		ramp := min((max(red, 8)-3)/10, 23)
+		cube := rgbTo256s(red)
+		if absDiff(red, 8+10*ramp) < absDiff(red, cubeLevel(cube)) {
+			return 232 + ramp
 		}
-		if red > 248 {
-			return 231
-		}
-		return uint8(math.Round(((float64(red)-8)/247)*24)) + 232
+		return 16 + 43*cube
 	}
-	return 16 + uint8((36*rgbTo256s(red))+(6*rgbTo256s(green))+rgbTo256s(blue))
+	return 16 + 36*rgbTo256s(red) + 6*rgbTo256s(green) + rgbTo256s(blue)
 }
 
-func rgbTo256s(value uint8) float64 {
-	return math.Round(float64(value) / 255 * 5)
+func absDiff(a, b uint8) uint8 {
+	if a > b {
+		return a - b
+	}
+	return b - a
+}
+
+// cubeLevel returns the channel value of color cube level 'index'.
+func cubeLevel(index uint8) uint8 {
+	if index == 0 {
+		return 0
+	}
+	return 55 + 40*index
+}
+
+// rgbTo256s returns the index of the color cube level (0, 95, 135, 175, 215 or 255) nearest to 'value'.
+func rgbTo256s(value uint8) uint8 {
+	switch {
+	case value < 48:
+		return 0
+	case value < 115:
+		return 1
+	default:
+		return (value - 35) / 40
+	}
 }

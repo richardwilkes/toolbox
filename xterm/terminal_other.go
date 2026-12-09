@@ -19,8 +19,9 @@ import (
 )
 
 var (
-	term256Matcher = regexp.MustCompile("(?i)-256(color)?$")
-	term16Matcher  = regexp.MustCompile("(?i)^screen|^xterm|^vt100|^vt220|^rxvt|color|ansi|cygwin|linux")
+	term256Matcher = regexp.MustCompile("(?i)-256(color)?(-|$)")
+	term16Matcher  = regexp.MustCompile("(?i)^screen|^xterm|^rxvt|color|ansi|cygwin|linux")
+	monoMatcher    = regexp.MustCompile("(?i)^vt100|^vt220")
 )
 
 func enableColor(_ uintptr) bool {
@@ -50,6 +51,9 @@ func colorSupport(envTerm string) Kind {
 	// Any other non-empty COLORTERM value hints at basic color support.
 	if envColorTerm != "" || term16Matcher.MatchString(envTerm) {
 		return Color4
+	}
+	if monoMatcher.MatchString(envTerm) {
+		return Mono
 	}
 	return Dumb
 }

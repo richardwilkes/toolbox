@@ -22,7 +22,12 @@ import (
 func IsTerminal(w io.Writer) bool {
 	switch t := w.(type) {
 	case *os.File:
-		return term.IsTerminal(int(t.Fd()))
+		var isTerminal bool
+		err := withFd(t, func(fd uintptr) error {
+			isTerminal = term.IsTerminal(int(fd))
+			return nil
+		})
+		return err == nil && isTerminal
 	case *AnsiWriter:
 		return IsTerminal(t.w)
 	default:
@@ -30,18 +35,27 @@ func IsTerminal(w io.Writer) bool {
 	}
 }
 
-// Size returns the number of columns and rows of the terminal 'w' refers to, or 80 and 24 if that can't be determined.
+// Size returns the number of columns and rows of the terminal 'w' refers to, substituting 80 columns or 24 rows for a
+// dimension that can't be determined.
 func Size(w io.Writer) (columns, rows int) {
 	switch t := w.(type) {
 	case *os.File:
-		var err error
-		if columns, rows, err = term.GetSize(int(t.Fd())); err == nil {
-			return columns, rows
+		if err := withFd(t, func(fd uintptr) (err error) {
+			columns, rows, err = term.GetSize(int(fd))
+			return err
+		}); err != nil {
+			columns, rows = 0, 0
 		}
 	case *AnsiWriter:
 		return Size(t.w)
 	}
-	return 80, 24
+	if columns < 1 {
+		columns = 80
+	}
+	if rows < 1 {
+		rows = 24
+	}
+	return columns, rows
 }
 
 // DetectKind returns the Kind of terminal 'w' refers to, or Dumb if 'w' is not a terminal.
@@ -54,7 +68,11 @@ func DetectKind(w io.Writer) Kind {
 		if envTerm == "dumb" {
 			return Dumb
 		}
-		if !enableColor(f.Fd()) {
+		var enabled bool
+		if err := withFd(f, func(fd uintptr) error {
+			enabled = enableColor(fd)
+			return nil
+		}); err != nil || !enabled {
 			return Dumb
 		}
 		return colorSupport(envTerm)
@@ -65,22 +83,37 @@ func DetectKind(w io.Writer) Kind {
 // RawRead reads a single byte from 'r', temporarily placing it in raw mode if it is a terminal so the enter/return key
 // need not be pressed. 'ok' is false if nothing could be read.
 func RawRead(r io.Reader) (ch byte, ok bool) {
-	var f *os.File
-	if f, ok = r.(*os.File); ok {
-		fd := int(f.Fd())
-		if term.IsTerminal(fd) {
-			if state, err := term.MakeRaw(fd); err == nil {
-				defer func() {
-					if err = term.Restore(fd, state); err != nil {
-						errs.Log(errs.NewWithCause("unable to restore terminal state", err))
-					}
-				}()
+	if f, isFile := r.(*os.File); isFile {
+		var state *term.State
+		if err := withFd(f, func(fd uintptr) (err error) {
+			if term.IsTerminal(int(fd)) {
+				state, err = term.MakeRaw(int(fd))
 			}
+			return err
+		}); err == nil && state != nil {
+			defer func() {
+				if err = withFd(f, func(fd uintptr) error { return term.Restore(int(fd), state) }); err != nil {
+					errs.Log(errs.NewWithCause("unable to restore terminal state", err))
+				}
+			}()
 		}
 	}
 	data := make([]byte, 1)
-	if numRead, err := r.Read(data); err != nil || numRead == 0 {
+	if numRead, _ := r.Read(data); numRead == 0 { //nolint:errcheck // A byte may arrive with an error, such as io.EOF
 		return 0, false
 	}
 	return data[0], true
+}
+
+// withFd calls fn with f's file descriptor and returns fn's error, or an error if f is closed. Unlike (*os.File).Fd, it
+// leaves a non-blocking f in non-blocking mode, so f's deadlines keep working.
+func withFd(f *os.File, fn func(fd uintptr) error) error {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	if ctlErr := rc.Control(func(fd uintptr) { err = fn(fd) }); ctlErr != nil {
+		return ctlErr
+	}
+	return err
 }
