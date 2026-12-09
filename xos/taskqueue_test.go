@@ -48,19 +48,25 @@ func submitSerial(q *xos.TaskQueue, i int) {
 
 func TestQueueRunsEveryTask(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		config xos.TaskQueueConfig
-		tasks  int
-		delay  time.Duration
+		name      string
+		config    xos.TaskQueueConfig
+		tasks     int
+		delay     time.Duration
+		submitNil bool
 	}{
 		{name: "depth one", config: xos.TaskQueueConfig{Depth: 1, Workers: 1}, tasks: 2000, delay: time.Microsecond},
 		{name: "parallel", config: xos.TaskQueueConfig{Workers: 5}, tasks: 10000},
+		{name: "after nil task", config: xos.TaskQueueConfig{Workers: 1}, tasks: 2, submitNil: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := check.New(t)
 			c.NotPanics(func() {
+				var count, total, recovered int32
+				tc.config.RecoveryHandler = func(error) { atomic.AddInt32(&recovered, 1) }
 				q := xos.NewTaskQueue(&tc.config)
-				var count, total int32
+				if tc.submitNil {
+					q.Submit(nil)
+				}
 				for i := range tc.tasks {
 					q.Submit(func() {
 						time.Sleep(tc.delay)
@@ -71,6 +77,7 @@ func TestQueueRunsEveryTask(t *testing.T) {
 				q.Shutdown()
 				c.Equal(int32(tc.tasks), atomic.LoadInt32(&count))
 				c.Equal(int32(tc.tasks*(tc.tasks-1)/2), atomic.LoadInt32(&total))
+				c.Equal(int32(0), atomic.LoadInt32(&recovered))
 			})
 		})
 	}
