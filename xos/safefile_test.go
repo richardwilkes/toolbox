@@ -12,6 +12,7 @@ package xos_test
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -176,7 +177,6 @@ func TestSafeFileCommitFailure(t *testing.T) {
 // it fails, and leaves any symlinks on the way in place. Each expectation is also checked against os.WriteFile in an
 // identical layout, so it holds for the OS the test runs on rather than for an assumption about it.
 func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
-	c := check.New(t)
 	writers := []struct {
 		write func(path string) error
 		name  string
@@ -213,7 +213,7 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 		want     string // The file that must receive the data, or "" if the write must fail.
 		windows  string // If not "", want on Windows, which removes ".." elements from a symlink's target lexically.
 		posix    bool   // Windows removes ".." elements lexically.
-		winFail  bool   // Windows fails a link target that leads above the volume root or has an inner empty element.
+		winFail  bool   // Windows fails a link target that leads above the volume root.
 		relative bool   // Whether rawLinks have SYMLINK_FLAG_RELATIVE set.
 		share    bool   // rawLinks use "{share-dir}", so the case fails if the admin share can't be reached.
 	}{
@@ -274,18 +274,23 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 			want:  "new.txt",
 		},
 		{
-			name:    "empty element in link target",
-			links:   map[string]string{"link.txt": "sub//real.txt"},
-			write:   "link.txt",
-			want:    "sub/real.txt",
-			winFail: true,
+			name:  "empty element in link target",
+			links: map[string]string{"link.txt": "sub//real.txt"},
+			write: "link.txt",
+			want:  "sub/real.txt",
+		},
+		{
+			name:  "dotdot in link target after dir link",
+			links: map[string]string{"link": "sub/inner", "sub/inner/link.txt": "../new.txt"},
+			write: "link/link.txt",
+			want:  "sub/new.txt",
 		},
 		{
 			name:      "dotdot in link target after junction",
 			junctions: map[string]string{"junction": `\??\{dir}\sub\inner`},
 			links:     map[string]string{"sub/inner/link.txt": "../new.txt"},
 			write:     "junction/link.txt",
-			want:      "sub/new.txt",
+			want:      "new.txt", // Windows applies the link's target to the path through the junction
 		},
 		{
 			name:      "junction target without NT prefix",
@@ -392,62 +397,94 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 			want = ""
 		}
 		for _, writer := range writers {
-			name := tc.name + " with " + writer.name
-			dir := c.TempDir()
-			// Built without filepath.Join, which would remove ".." elements.
-			path := func(rel string) string { return dir + string(filepath.Separator) + filepath.FromSlash(rel) }
-			resolved, err := filepath.EvalSymlinks(dir)
-			c.NoError(err, name)
-			rel := resolved[len(filepath.VolumeName(resolved))+1:]
-			aboveRoot := strings.Repeat("../", strings.Count(rel, string(filepath.Separator))+2) + filepath.ToSlash(rel)
-			if tc.share {
-				if _, statErr := os.Stat(adminSharePath(t, resolved)); statErr != nil {
-					t.Errorf("%s: the admin share could not be reached: %v", name, statErr)
-					continue
+			// A subtest, so that a case that can't be set up fails by name without stopping the others.
+			t.Run(tc.name+" with "+writer.name, func(t *testing.T) {
+				c := check.New(t)
+				dir := c.TempDir()
+				// Built without filepath.Join, which would remove ".." elements.
+				path := func(rel string) string { return dir + string(filepath.Separator) + filepath.FromSlash(rel) }
+				resolved, err := filepath.EvalSymlinks(dir)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			c.NoError(os.MkdirAll(path("sub/inner"), 0o755))
-			c.NoError(os.WriteFile(path("sub/real.txt"), []byte("original"), 0o644))
-			if tc.fifo != "" {
-				c.NoError(exec.Command("mkfifo", path(tc.fifo)).Run(), name)
-			}
-			for link, target := range tc.links {
-				target = strings.ReplaceAll(target, "{above-root}", aboveRoot)
-				symlinkOrSkip(t, filepath.FromSlash(target), path(link))
-				got, readErr := os.Readlink(path(link))
-				c.NoError(readErr, name)
-				c.Equal(filepath.FromSlash(target), got, "%s: the target %s was created with", name, link)
-			}
-			for junction, target := range tc.junctions {
-				createJunction(t, path(junction), strings.ReplaceAll(target, "{dir}", resolved))
-			}
-			for link, target := range tc.rawLinks {
-				replacer := strings.NewReplacer("{dir}", resolved, "{device-dir}", ntDevicePath(t, resolved),
-					"{drive}", filepath.VolumeName(resolved), "{dir-from-root}", rel,
-					"{share-dir}", adminSharePath(t, resolved)[2:])
-				createSymlink(t, path(link), replacer.Replace(target), tc.relative)
-			}
-			err = writer.write(path(strings.ReplaceAll(tc.write, "{dir-from-root}", rel)))
-			if want == "" {
-				c.HasError(err, name)
-			} else {
-				c.NoError(err, name)
-				wantPath := path(want)
-				if runtime.GOOS == "windows" {
-					wantPath = `\\?\` + wantPath // so Win32 doesn't remove a trailing dot from the name
+				rel := resolved[len(filepath.VolumeName(resolved))+1:]
+				aboveRoot := strings.Repeat("../", strings.Count(rel, string(filepath.Separator))+2) +
+					filepath.ToSlash(rel)
+				if tc.share {
+					if _, statErr := os.Stat(adminSharePath(t, resolved)); statErr != nil {
+						t.Fatal("the admin share could not be reached:", statErr)
+					}
 				}
-				data, readErr := os.ReadFile(wantPath)
-				c.NoError(readErr, name)
-				c.Equal("replacement", string(data), name)
-			}
-			for link := range tc.links {
-				fi, lstatErr := os.Lstat(path(link))
-				c.NoError(lstatErr, name)
-				c.True(lstatErr == nil && fi.Mode()&os.ModeSymlink != 0, "%s: the symlink %s must be left in place", name,
-					link)
-			}
+				c.NoError(os.MkdirAll(path("sub/inner"), 0o755))
+				c.NoError(os.WriteFile(path("sub/real.txt"), []byte("original"), 0o644))
+				if tc.fifo != "" {
+					c.NoError(exec.Command("mkfifo", path(tc.fifo)).Run())
+				}
+				for link, target := range tc.links {
+					target = strings.ReplaceAll(target, "{above-root}", aboveRoot)
+					symlinkOrSkip(t, filepath.FromSlash(target), path(link))
+					got, readErr := os.Readlink(path(link))
+					c.NoError(readErr)
+					c.Equal(filepath.FromSlash(target), got, "the target %s was created with", link)
+				}
+				for junction, target := range tc.junctions {
+					createJunction(t, path(junction), strings.ReplaceAll(target, "{dir}", resolved))
+				}
+				for link, target := range tc.rawLinks {
+					replacer := strings.NewReplacer("{dir}", resolved, "{device-dir}", ntDevicePath(t, resolved),
+						"{drive}", filepath.VolumeName(resolved), "{dir-from-root}", rel,
+						"{share-dir}", adminSharePath(t, resolved)[2:])
+					createSymlink(t, path(link), replacer.Replace(target), tc.relative)
+				}
+				switch err = writer.write(path(strings.ReplaceAll(tc.write, "{dir-from-root}", rel))); {
+				case want == "" && err == nil:
+					t.Errorf("Expected an error; the files in the test directory holding the data: %v",
+						filesHolding(dir, "replacement"))
+				case want != "" && err != nil:
+					t.Errorf("Expected no error, got %v", err)
+				case want != "":
+					wantPath := path(want)
+					if runtime.GOOS == "windows" {
+						wantPath = `\\?\` + wantPath // so Win32 doesn't remove a trailing dot from the name
+					}
+					if data, readErr := os.ReadFile(wantPath); readErr != nil || string(data) != "replacement" {
+						t.Errorf("Expected the data in %s; the files in the test directory holding it: %v", want,
+							filesHolding(dir, "replacement"))
+					}
+				}
+				for link := range tc.links {
+					fi, lstatErr := os.Lstat(path(link))
+					c.NoError(lstatErr)
+					c.True(lstatErr == nil && fi.Mode()&os.ModeSymlink != 0, "the symlink %s must be left in place",
+						link)
+				}
+			})
 		}
 	}
+}
+
+// filesHolding returns the regular files in dir, found without following links, that hold data, as slash-separated
+// paths relative to dir.
+func filesHolding(dir, data string) []string {
+	var found []string
+	//nolint:errcheck // WalkDir returns only what the callback does, which is nil
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		name := path
+		if runtime.GOOS == "windows" {
+			name = `\\?\` + path // so Win32 doesn't remove a trailing dot from the name
+		}
+		//nolint:gosec // the test owns dir, so nothing can swap a link in during the walk
+		if content, readErr := os.ReadFile(name); readErr == nil && string(content) == data {
+			if rel, relErr := filepath.Rel(dir, path); relErr == nil {
+				found = append(found, filepath.ToSlash(rel))
+			}
+		}
+		return nil
+	})
+	return found
 }
 
 func TestWriteSafeFile_InvalidFilename(t *testing.T) {

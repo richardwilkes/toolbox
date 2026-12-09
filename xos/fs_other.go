@@ -47,13 +47,14 @@ func isJunction(fs.FileInfo) bool {
 	return false
 }
 
-// readLink returns the target of the symlink at path, which fi describes, or false if it is not one.
-func readLink(path string, fi fs.FileInfo) (target string, isLink bool, err error) {
+// readLink returns the target of the symlink at path, which fi describes, or false if it is not one. It never reports a
+// junction, as only Windows has junctions.
+func readLink(path string, fi fs.FileInfo) (target string, isLink, junction bool, err error) {
 	if fi.Mode()&fs.ModeSymlink == 0 {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	if target, err = os.Readlink(path); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
-	return target, true, nil
+	return target, true, false, nil
 }

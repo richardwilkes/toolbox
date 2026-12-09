@@ -18,17 +18,18 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// createJunction creates a junction at link whose substitute name is target, an NT path stored as given.
+// createJunction creates a junction at link whose substitute name is target, an NT path stored as given, with an empty
+// print name.
 func createJunction(t *testing.T, link, target string) {
 	t.Helper()
 	if err := os.Mkdir(link, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	setReparsePoint(t, link, windows.IO_REPARSE_TAG_MOUNT_POINT, 0, target)
+	setReparsePoint(t, link, windows.IO_REPARSE_TAG_MOUNT_POINT, 0, target, "")
 }
 
-// createSymlink creates a symlink to a file at link whose substitute name is target, stored as given, with
-// SYMLINK_FLAG_RELATIVE set if relative is true.
+// createSymlink creates a symlink to a file at link whose substitute name and print name are target, stored as given,
+// with SYMLINK_FLAG_RELATIVE set if relative is true.
 func createSymlink(t *testing.T, link, target string, relative bool) {
 	t.Helper()
 	// Setting a symlink's reparse data directly needs this privilege enabled.
@@ -56,34 +57,39 @@ func createSymlink(t *testing.T, link, target string, relative bool) {
 	if relative {
 		flags = 1 // SYMLINK_FLAG_RELATIVE
 	}
-	setReparsePoint(t, link, windows.IO_REPARSE_TAG_SYMLINK, flags, target)
+	setReparsePoint(t, link, windows.IO_REPARSE_TAG_SYMLINK, flags, target, target)
 }
 
 // setReparsePoint makes link, an empty file or directory, a reparse point with the given tag whose substitute name is
-// target, stored as given, and whose flags, for a symlink only, are flags.
-func setReparsePoint(t *testing.T, link string, tag, flags uint32, target string) {
+// target and whose print name is printName, both stored as given, and whose flags, for a symlink only, are flags.
+func setReparsePoint(t *testing.T, link string, tag, flags uint32, target, printName string) {
 	t.Helper()
 	name, err := windows.UTF16FromString(target)
 	if err != nil {
 		t.Fatal(err)
 	}
+	display, err := windows.UTF16FromString(printName)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// After the tag and the length of what follows the 8-byte header come the offset into the path buffer and the
-	// length of the substitute name and of the print name, left empty, then, for a symlink only, its flags, and finally
-	// the path buffer, holding each name with a terminating NUL.
+	// length of the substitute name and of the print name, then, for a symlink only, its flags, and finally the path
+	// buffer, holding each name with a terminating NUL.
 	start := 16
 	if tag == windows.IO_REPARSE_TAG_SYMLINK {
 		start = 20
 	}
-	buf := make([]byte, start+2*len(name)+2)
+	buf := make([]byte, start+2*len(name)+2*len(display))
 	le := binary.LittleEndian
 	le.PutUint32(buf, tag)
 	le.PutUint16(buf[4:], uint16(len(buf)-8))
 	le.PutUint16(buf[10:], uint16(2*len(name)-2))
 	le.PutUint16(buf[12:], uint16(2*len(name)))
+	le.PutUint16(buf[14:], uint16(2*len(display)-2))
 	if tag == windows.IO_REPARSE_TAG_SYMLINK {
 		le.PutUint32(buf[16:], flags)
 	}
-	for i, u := range name {
+	for i, u := range append(name, display...) {
 		le.PutUint16(buf[start+2*i:], u)
 	}
 	linkName, err := windows.UTF16PtrFromString(link)
@@ -99,31 +105,33 @@ func setReparsePoint(t *testing.T, link string, tag, flags uint32, target string
 	var n uint32
 	if err = windows.DeviceIoControl(h, windows.FSCTL_SET_REPARSE_POINT, &buf[0], uint32(len(buf)), nil, 0, &n,
 		nil); err != nil {
-		t.Fatal("reparse point could not be set:", err)
+		t.Fatalf("reparse point with substitute name %s could not be set at %s: %v", target, link, err)
 	}
 }
 
-// makeUnreadable keeps the file at path from being opened for reading until the test ends, by holding it open without
-// sharing.
+// makeUnreadable replaces the DACL of the file at path with one that denies everyone FILE_READ_DATA and grants them all
+// other access, so it can't be opened for reading, and fails the test if it still can be.
 func makeUnreadable(t *testing.T, path string) {
 	t.Helper()
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		t.Fatal(err)
+	setDACL(t, path, "D:P(D;;0x1;;;WD)(A;;FA;;;WD)")
+	if f, err := os.Open(path); err == nil {
+		f.Close() //nolint:errcheck // nothing was written, so there is nothing to lose
+		t.Fatalf("%s is still readable", path)
 	}
-	h, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING,
-		windows.FILE_ATTRIBUTE_NORMAL, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { windows.CloseHandle(h) }) //nolint:errcheck // nothing was written, so there is nothing to lose
 }
 
 // denyCreating replaces the DACL of dir with one that denies everyone FILE_ADD_FILE and FILE_ADD_SUBDIRECTORY, so
 // nothing can be created in it, and grants them all other access to it and, by inheritance, to what is in it.
 func denyCreating(t *testing.T, dir string) {
 	t.Helper()
-	sd, err := windows.SecurityDescriptorFromString("D:P(D;;0x6;;;WD)(A;OICI;FA;;;WD)")
+	setDACL(t, dir, "D:P(D;;0x6;;;WD)(A;OICI;FA;;;WD)")
+}
+
+// setDACL replaces the DACL of path with the one in sddl, a security descriptor string, keeping it from inheriting any
+// ACEs.
+func setDACL(t *testing.T, path, sddl string) {
+	t.Helper()
+	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +140,7 @@ func denyCreating(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	const info = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
-	if err = windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, info, nil, nil, dacl, nil); err != nil {
+	if err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, info, nil, nil, dacl, nil); err != nil {
 		t.Fatal(err)
 	}
 }

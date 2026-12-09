@@ -236,6 +236,39 @@ func TestCopy(t *testing.T) {
 		copiedContent, err = os.ReadFile(filepath.Join(outside, "f.txt"))
 		c.NoError(err)
 		c.Equal("outside", string(copiedContent))
+
+		// Copying a directory into its own subtree through a junction leading below its top fails without creating
+		// anything.
+		srcDirJunction := filepath.Join(tmpDir, "srcdir-x-junction")
+		createJunction(t, srcDirJunction, `\??\`+filepath.Join(srcDir, "x"))
+		c.HasError(xos.Copy(srcDir, filepath.Join(srcDirJunction, "sub")))
+		c.False(xos.IsDir(filepath.Join(srcDir, "x", "sub")))
+
+		// A symlink is not copied onto a symlink or directory it resolves through on the way to where a junction leads,
+		// which would be replaced by a link through itself.
+		throughDir := filepath.Join(tmpDir, "through")
+		c.NoError(os.MkdirAll(filepath.Join(throughDir, "real", "deep"), 0o755))
+		dirLink := filepath.Join(throughDir, "dir-link")
+		c.NoError(os.Symlink("real", dirLink))
+		createJunction(t, filepath.Join(tmpDir, "deep-junction"), `\??\`+filepath.Join(dirLink, "deep"))
+		deepJunctionLink := filepath.Join(tmpDir, "deep-junction-link")
+		c.NoError(os.Symlink(filepath.Join("deep-junction", "f.txt"), deepJunctionLink))
+		c.HasError(xos.Copy(deepJunctionLink, dirLink))
+		var linkTarget string
+		linkTarget, err = os.Readlink(dirLink)
+		c.NoError(err)
+		c.Equal("real", linkTarget)
+
+		emptyDir := filepath.Join(throughDir, "empty")
+		c.NoError(os.Mkdir(emptyDir, 0o755))
+		createJunction(t, filepath.Join(tmpDir, "empty-junction"), `\??\`+emptyDir)
+		emptyJunctionLink := filepath.Join(tmpDir, "empty-junction-link")
+		c.NoError(os.Symlink(filepath.Join("empty-junction", "f.txt"), emptyJunctionLink))
+		c.HasError(xos.Copy(emptyJunctionLink, emptyDir))
+		var emptyInfo os.FileInfo
+		emptyInfo, err = os.Lstat(emptyDir)
+		c.NoError(err)
+		c.True(err == nil && emptyInfo.IsDir())
 	}
 
 	if runtime.GOOS != xos.WindowsOS { // TestCopySymlinkReplacesDestinationAndCreatesParents covers this on Windows

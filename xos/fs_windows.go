@@ -98,36 +98,38 @@ func verbatimPath(path string) string {
 	}
 }
 
-// readLink returns the target of the symlink or junction at path, which fi describes, as Windows follows it, or false
-// if it is neither. Windows splits a target into names at each `\` alone, and fails to look up a name with a "/". A
-// relative target has its "." and ".." elements removed lexically, keeping any trailing separator, and fails if it is
-// empty, has an empty element other than a leading or trailing one, or has a "/" in a name left in it; with a leading
-// separator, it starts at the root of path's volume and is returned as an absolute target. An absolute target, stored
-// as an NT path, fails if it has an empty element other than a trailing one, a "." or ".." element, or a "/". It is
-// returned in the \\?\ form, which Win32 passes on unchanged, with \\?\ standing for \??\ and \\?\GLOBALROOT for the
-// NT root.
-func readLink(path string, fi fs.FileInfo) (target string, isLink bool, err error) {
-	// Lstat reports a junction as irregular rather than as a directory.
+// readLink returns the target of the symlink or junction at path, which fi describes, as Windows follows it, and
+// whether it is a junction, or false if it is neither. Windows splits a target into names at each `\` alone, and fails
+// to look up a name with a "/". A relative target has its empty, "." and ".." elements removed lexically, keeping any
+// trailing separator, and fails if it is empty or has a "/" in a name left in it; with a leading separator, it starts
+// at the root of path's volume and is returned as an absolute target. An absolute target, stored as an NT path, fails
+// if it has an empty element other than a trailing one, a "." or ".." element, or a "/". It is returned in the \\?\
+// form, which Win32 passes on unchanged, with \\?\ standing for \??\ and \\?\GLOBALROOT for the NT root.
+func readLink(path string, fi fs.FileInfo) (target string, isLink, junction bool, err error) {
+	// Lstat reports a junction as irregular rather than as a directory, or with GODEBUG winsymlink=0, as a symlink.
 	if fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) == 0 || fi.IsDir() {
-		return "", false, nil
+		return "", false, false, nil
 	}
+	var tag uint32
 	var relative bool
-	if target, relative, isLink, err = readSubstituteName(path); err != nil {
-		return "", false, &fs.PathError{Op: "readlink", Path: path, Err: err}
+	if target, tag, relative, err = readSubstituteName(path); err != nil {
+		return "", false, false, &fs.PathError{Op: "readlink", Path: path, Err: err}
 	}
-	if !isLink {
-		return "", false, nil
+	if tag == 0 {
+		return "", false, false, nil
 	}
+	junction = tag == windows.IO_REPARSE_TAG_MOUNT_POINT
 	elems := strings.Split(target, `\`)
 	last := len(elems) - 1
 	if relative {
+		if target == "" {
+			return "", false, false, errs.Newf("link %s has an empty relative target", path)
+		}
 		var names []string
-		for i, e := range elems {
+		for _, e := range elems {
 			switch {
-			case e == "" && (i == 0 || i == last) && last != 0, e == ".":
-				// A leading or trailing separator, handled below, or a "." element.
-			case e == "":
-				return "", false, errs.Newf("link %s has a relative target with an empty element", path)
+			case e == "", e == ".":
+				// A leading or trailing separator, handled below, or an element Windows skips.
 			case e == ".." && len(names) != 0 && names[len(names)-1] != "..":
 				names = names[:len(names)-1]
 			default:
@@ -135,7 +137,7 @@ func readLink(path string, fi fs.FileInfo) (target string, isLink bool, err erro
 			}
 		}
 		if slices.ContainsFunc(names, func(name string) bool { return strings.Contains(name, "/") }) {
-			return "", false, errs.Newf(`link %s has a relative target with a "/" in a name`, path)
+			return "", false, false, errs.Newf(`link %s has a relative target with a "/" in a name`, path)
 		}
 		target = strings.Join(names, `\`)
 		// A trailing separator, kept, makes walkPath require what the target names to be a directory, as Windows does.
@@ -148,53 +150,54 @@ func readLink(path string, fi fs.FileInfo) (target string, isLink bool, err erro
 		case target == "":
 			target = "."
 		}
-		return target, true, nil
+		return target, true, false, nil
 	}
 	if elems[0] != "" || last == 0 {
-		return "", false, errs.Newf("link %s has an absolute target that is not an NT path", path)
+		return "", false, false, errs.Newf("link %s has an absolute target that is not an NT path", path)
 	}
 	for i, e := range elems[1:] {
 		if (e == "" && i != last-1) || e == "." || e == ".." || strings.Contains(e, "/") {
-			return "", false, errs.Newf(`link %s has an absolute target with an empty, "." or ".." element, or a "/"`,
-				path)
+			return "", false, false, errs.Newf(
+				`link %s has an absolute target with an empty, "." or ".." element, or a "/"`, path,
+			)
 		}
 	}
 	if ntPath, ok := strings.CutPrefix(target, `\??\`); ok {
-		return `\\?\` + ntPath, true, nil
+		return `\\?\` + ntPath, true, junction, nil
 	}
-	return `\\?\GLOBALROOT` + target, true, nil
+	return `\\?\GLOBALROOT` + target, true, junction, nil
 }
 
-// readSubstituteName returns the substitute name of the symlink or junction at path, as stored, and whether it is that
-// of a relative symlink, or false if path is neither.
-func readSubstituteName(path string) (name string, relative, isLink bool, err error) {
+// readSubstituteName returns the substitute name of the symlink or junction at path, as stored, the tag of its reparse
+// point, and whether it is that of a relative symlink, or a tag of 0 if path is neither.
+func readSubstituteName(path string) (name string, tag uint32, relative bool, err error) {
 	var p *uint16
 	if p, err = windows.UTF16PtrFromString(longPath(path)); err != nil {
-		return "", false, false, err
+		return "", 0, false, err
 	}
 	// As os.Lstat and os.Readlink do, open the reparse point itself without asking for any access, such as the read
 	// access a directory that denies listing would refuse.
 	h, err := windows.CreateFile(p, 0, 0, nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
-		return "", false, false, err
+		return "", 0, false, err
 	}
 	defer windows.CloseHandle(h) //nolint:errcheck // nothing was written, so there is nothing to lose
 	le := binary.LittleEndian
 	var tagInfo [8]byte // FILE_ATTRIBUTE_TAG_INFO
 	if err = windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo, &tagInfo[0],
 		uint32(len(tagInfo))); err != nil {
-		return "", false, false, err
+		return "", 0, false, err
 	}
-	tag := le.Uint32(tagInfo[4:])
+	tag = le.Uint32(tagInfo[4:])
 	if tag != windows.IO_REPARSE_TAG_SYMLINK && tag != windows.IO_REPARSE_TAG_MOUNT_POINT {
-		return "", false, false, nil
+		return "", 0, false, nil
 	}
 	data := make([]byte, windows.MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
 	var n uint32
 	if err = windows.DeviceIoControl(h, windows.FSCTL_GET_REPARSE_POINT, nil, 0, &data[0], uint32(len(data)), &n,
 		nil); err != nil {
-		return "", false, false, err
+		return "", 0, false, err
 	}
 	data = data[:n]
 	// After the 8-byte header come the offset into the path buffer and the length of the substitute name, the same for
@@ -204,18 +207,18 @@ func readSubstituteName(path string) (name string, relative, isLink bool, err er
 		start = 20
 	}
 	if len(data) < start {
-		return "", false, false, windows.ERROR_INVALID_REPARSE_DATA
+		return "", 0, false, windows.ERROR_INVALID_REPARSE_DATA
 	}
 	offset, size := start+int(le.Uint16(data[8:])), int(le.Uint16(data[10:]))
 	if offset+size > len(data) {
-		return "", false, false, windows.ERROR_INVALID_REPARSE_DATA
+		return "", 0, false, windows.ERROR_INVALID_REPARSE_DATA
 	}
 	u := make([]uint16, size/2)
 	for i := range u {
 		u[i] = le.Uint16(data[offset+2*i:])
 	}
 	relative = tag == windows.IO_REPARSE_TAG_SYMLINK && le.Uint32(data[16:])&symlinkFlagRelative != 0
-	return string(utf16.Decode(u)), relative, true, nil
+	return string(utf16.Decode(u)), tag, relative, nil
 }
 
 // longPath returns path, which is absolute and clean, in the \\?\ form if it is too long for Win32 to take otherwise,

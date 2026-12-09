@@ -82,7 +82,7 @@ func CreateSafeFileWithMode(filename string, mode os.FileMode) (*SafeFile, error
 	}
 	// Unlike filepath.Clean and filepath.EvalSymlinks, walkPath applies ".." elements after symlinks as the OS does and
 	// resolves a dangling symlink to the file it would create.
-	target, err := walkPath(filename, false, nil)
+	target, _, err := walkPath(filename, false, nil)
 	if err != nil {
 		return nil, err
 	}
