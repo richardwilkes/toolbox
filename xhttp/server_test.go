@@ -50,9 +50,12 @@ func (r *recordingWriter) WriteHeader(status int) { r.writeHeaders = append(r.wr
 
 func (r *recordingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) { return nil, nil, nil }
 
+// newTestServer creates a server bound to the loopback interface, as listening on all interfaces makes the Windows
+// firewall prompt for permission.
 func newTestServer(c check.Checker, log *bytes.Buffer, handler http.HandlerFunc) *xhttp.Server {
 	s, err := xhttp.NewServer(&xhttp.ServerConfig{
 		Logger:  slog.New(slog.NewTextHandler(log, nil)),
+		Host:    "127.0.0.1",
 		Handler: handler,
 	})
 	c.NoError(err)
@@ -178,6 +181,7 @@ func TestServerRunReturnsServeError(t *testing.T) {
 	var log bytes.Buffer
 	s, err := xhttp.NewServer(&xhttp.ServerConfig{
 		Logger:   slog.New(slog.NewTextHandler(&log, nil)),
+		Host:     "127.0.0.1",
 		CertFile: filepath.Join(t.TempDir(), "missing-cert.pem"),
 		KeyFile:  filepath.Join(t.TempDir(), "missing-key.pem"),
 	})
@@ -364,7 +368,7 @@ func TestServerRunTwiceReturnsError(t *testing.T) {
 	c := check.New(t)
 	for _, stop := range []bool{true, false} {
 		var log bytes.Buffer
-		cfg := &xhttp.ServerConfig{Logger: slog.New(slog.NewTextHandler(&log, nil))}
+		cfg := &xhttp.ServerConfig{Logger: slog.New(slog.NewTextHandler(&log, nil)), Host: "127.0.0.1"}
 		if !stop {
 			// Run fails, as ServeTLS cannot load the certificate.
 			cfg.CertFile = filepath.Join(t.TempDir(), "missing-cert.pem")
