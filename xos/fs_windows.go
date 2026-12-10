@@ -891,75 +891,67 @@ func verbatimPath(path string) string {
 	}
 }
 
-// maxReparses is the number of reparse points Windows follows in a path before failing.
-const maxReparses = 63
+// maxLinks is the number of symlinks and junctions after which walkPath fails, more than any Windows is taken to follow
+// in a path. It ends a walk that tooManyLinks doesn't: one with visit, or one whose links change after it is asked.
+const maxLinks = 255
 
-// volumeReparses returns the number of reparse points Windows counts in reaching the volume of path, which is in the
-// form absPath gives: the object manager symbolic links it follows.
-func volumeReparses(path string) int {
-	return objectLinks(`\??\` + strings.TrimPrefix(path, `\\?\`))
-}
-
-// objectLinks returns the number of object manager symbolic links Windows follows to reach the volume of nt, an NT
-// path, each of which it counts as a reparse point: the name after a directory of DOS device names, \DosDevices itself,
-// which leads to \??, and any after GLOBALROOT, which leads to the root.
-func objectLinks(nt string) int {
-	for _, dir := range [...]struct {
-		prefix string
-		links  int
-	}{{`\??\`, 1}, {`\GLOBAL??\`, 1}, {`\DosDevices\`, 2}} {
-		if len(nt) > len(dir.prefix) && strings.EqualFold(nt[:len(dir.prefix)], dir.prefix) {
-			if name, rest, _ := strings.Cut(nt[len(dir.prefix):], `\`); strings.EqualFold(name, "GLOBALROOT") {
-				return dir.links + objectLinks(`\`+rest)
-			}
-			return dir.links
-		}
+// tooManyLinks reports whether Windows fails to open path, absolute and in the \\?\ form, for having more reparse
+// points than it follows. Only Windows can tell, as it counts more than the symlinks and junctions themselves, such as
+// one more for each absolute target, and its versions differ in how many they follow.
+func tooManyLinks(path string) bool {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return false
 	}
-	return 0
+	h, err := windows.CreateFile(p, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err == nil {
+		windows.CloseHandle(h) //nolint:errcheck // nothing was written, so there is nothing to lose
+		return false
+	}
+	return errors.Is(err, windows.ERROR_CANT_RESOLVE_FILENAME)
 }
 
-// readLink returns the target of the symlink or junction at path, which fi describes, as Windows follows it, the number
-// of reparse points Windows counts in following it, the link itself and the object manager symbolic links reaching the
-// volume of an absolute target, and whether it is a junction, or 0 reparse points if it is neither, or is a junction on
-// a remote volume, which its server follows rather than Windows here, so walkPath takes it as a directory. It fails
-// for a symlink Windows won't follow, as its symlink evaluation policy disables links of its kind, such as one on a
-// remote volume to a local target. Windows splits a target into names at each `\` alone, and fails to look up a name
-// with a "/". A relative target has its empty, "." and ".." elements removed lexically, keeping any trailing
-// separator, and fails if it is empty or has a "/" in a name left in it; with a leading separator, it starts at the
-// root of path's volume and is returned as an absolute target, though Windows follows no object manager symbolic link
-// to reach it. An absolute target, stored as an NT path, fails if it has an empty element other than a trailing one, a
-// "." or ".." element, or a "/". It is returned in the \\?\ form, which Win32 passes on unchanged, with \\?\ standing
-// for \??\ and \\?\GLOBALROOT for the NT root.
-func readLink(path string, fi fs.FileInfo) (target string, reparses int, junction bool, err error) {
+// readLink returns the target of the symlink or junction at path, which fi describes, as Windows follows it, and
+// whether it is a junction, or false for isLink if it is neither, or is a junction on a remote volume, which its server
+// follows rather than Windows here, so walkPath takes it as a directory. It fails for a symlink Windows won't follow,
+// as its symlink evaluation policy disables links of its kind, such as one on a remote volume to a local target.
+// Windows splits a target into names at each `\` alone, and fails to look up a name with a "/". A relative target has
+// its empty, "." and ".." elements removed lexically, keeping any trailing separator, and fails if it is empty or has a
+// "/" in a name left in it; with a leading separator, it starts at the root of path's volume and is returned as an
+// absolute target. An absolute target, stored as an NT path, fails if it has an empty element other than a trailing
+// one, a "." or ".." element, or a "/". It is returned in the \\?\ form, which Win32 passes on unchanged, with \\?\
+// standing for \??\ and \\?\GLOBALROOT for the NT root.
+func readLink(path string, fi fs.FileInfo) (target string, isLink, junction bool, err error) {
 	// Lstat reports a junction as irregular rather than as a directory, or with GODEBUG winsymlink=0, as a symlink.
 	if fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) == 0 || fi.IsDir() {
-		return "", 0, false, nil
+		return "", false, false, nil
 	}
 	var tag uint32
 	var relative bool
 	if target, tag, relative, err = readSubstituteName(path); err != nil {
-		return "", 0, false, &fs.PathError{Op: readlinkOp, Path: path, Err: err}
+		return "", false, false, &fs.PathError{Op: readlinkOp, Path: path, Err: err}
 	}
 	if tag == 0 {
-		return "", 0, false, nil
+		return "", false, false, nil
 	}
 	junction = tag == windows.IO_REPARSE_TAG_MOUNT_POINT
 	if junction {
 		var remote bool
 		if remote, err = isRemote(path); err != nil {
-			return "", 0, false, &fs.PathError{Op: readlinkOp, Path: path, Err: err}
+			return "", false, false, &fs.PathError{Op: readlinkOp, Path: path, Err: err}
 		}
 		if remote {
-			return "", 0, true, nil
+			return "", false, true, nil
 		}
 	} else if err = checkSymlinkClass(path); err != nil {
-		return "", 0, false, &fs.PathError{Op: openOp, Path: path, Err: err}
+		return "", false, false, &fs.PathError{Op: openOp, Path: path, Err: err}
 	}
 	elems := strings.Split(target, `\`)
 	last := len(elems) - 1
 	if relative {
 		if target == "" {
-			return "", 0, false, errs.Newf("link %s has an empty relative target", path)
+			return "", false, false, errs.Newf("link %s has an empty relative target", path)
 		}
 		var names []string
 		for _, e := range elems {
@@ -973,7 +965,7 @@ func readLink(path string, fi fs.FileInfo) (target string, reparses int, junctio
 			}
 		}
 		if slices.ContainsFunc(names, func(name string) bool { return strings.Contains(name, "/") }) {
-			return "", 0, false, errs.Newf(`link %s has a relative target with a "/" in a name`, path)
+			return "", false, false, errs.Newf(`link %s has a relative target with a "/" in a name`, path)
 		}
 		target = strings.Join(names, `\`)
 		// A trailing separator, kept, makes walkPath require what the target names to be a directory, as Windows does.
@@ -986,23 +978,22 @@ func readLink(path string, fi fs.FileInfo) (target string, reparses int, junctio
 		case target == "":
 			target = "."
 		}
-		return target, 1, false, nil
+		return target, true, false, nil
 	}
 	if elems[0] != "" || last == 0 {
-		return "", 0, false, errs.Newf("link %s has an absolute target that is not an NT path", path)
+		return "", false, false, errs.Newf("link %s has an absolute target that is not an NT path", path)
 	}
 	for i, e := range elems[1:] {
 		if (e == "" && i != last-1) || e == "." || e == ".." || strings.Contains(e, "/") {
-			return "", 0, false, errs.Newf(
+			return "", false, false, errs.Newf(
 				`link %s has an absolute target with an empty, "." or ".." element, or a "/"`, path,
 			)
 		}
 	}
-	reparses = 1 + objectLinks(target)
 	if ntPath, ok := strings.CutPrefix(target, `\??\`); ok {
-		return `\\?\` + ntPath, reparses, junction, nil
+		return `\\?\` + ntPath, true, junction, nil
 	}
-	return `\\?\GLOBALROOT` + target, reparses, junction, nil
+	return `\\?\GLOBALROOT` + target, true, junction, nil
 }
 
 // isRemote reports whether path is on a remote volume, whose server follows any junction in a path on it.

@@ -161,7 +161,7 @@ func openTarget(filename string) (dir dirHandle, name string, err error) {
 		switch {
 		case name == "" || name == "." || name == "..": // from a symlink's target
 			err = &fs.PathError{Op: openOp, Path: filename, Err: syscall.EISDIR}
-		case links > maxReparses:
+		case links > maxLinks:
 			err = errs.Newf("too many symlinks in %s", filename)
 		default:
 			var fi fs.FileInfo
@@ -185,28 +185,28 @@ func isJunction(string, fs.FileInfo) (bool, error) {
 	return false, nil
 }
 
-// maxReparses is the number of symlinks the OS follows in a path before failing with ELOOP, its MAXSYMLINKS: 40 on
-// Linux and 32 on macOS.
-var maxReparses = func() int {
+// maxLinks is the number of symlinks the OS follows in a path before failing with ELOOP, its MAXSYMLINKS: 40 on Linux
+// and 32 on macOS.
+var maxLinks = func() int {
 	if runtime.GOOS == LinuxOS {
 		return 40
 	}
 	return 32
 }()
 
-// volumeReparses returns 0, as only Windows counts links followed to reach a volume.
-func volumeReparses(string) int {
-	return 0
+// tooManyLinks returns false, as walkPath, in failing after maxLinks, already stops where the OS does.
+func tooManyLinks(string) bool {
+	return false
 }
 
-// readLink returns the target of the symlink at path, which fi describes, and 1, the links followed in following it, or
-// 0 if it is not one. It never reports a junction, as only Windows has junctions.
-func readLink(path string, fi fs.FileInfo) (target string, reparses int, junction bool, err error) {
+// readLink returns the target of the symlink at path, which fi describes, or false if it is not one. It never reports a
+// junction, as only Windows has junctions.
+func readLink(path string, fi fs.FileInfo) (target string, isLink, junction bool, err error) {
 	if fi.Mode()&fs.ModeSymlink == 0 {
-		return "", 0, false, nil
+		return "", false, false, nil
 	}
 	if target, err = os.Readlink(path); err != nil {
-		return "", 0, false, err
+		return "", false, false, err
 	}
-	return target, 1, false, nil
+	return target, true, false, nil
 }

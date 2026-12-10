@@ -23,6 +23,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// errTooManyLinks is the error Windows fails to open a path with for having more reparse points than it follows.
+const errTooManyLinks = windows.ERROR_CANT_RESOLVE_FILENAME
+
 // createJunction creates a junction at link whose substitute name is target, an NT path stored as given, with an empty
 // print name.
 func createJunction(t *testing.T, link, target string) {

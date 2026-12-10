@@ -377,33 +377,27 @@ func resolvesThrough(path string, info fs.FileInfo) bool {
 // stops the walk by returning true. Otherwise, the absolute, symlink-free path that path leads to is returned, both
 // named, with any junction in it left for the OS to follow, except one with a stream suffix, and resolved, with every
 // junction replaced by where it leads. A junction on a remote volume, which its server follows, is taken as a
-// directory. The walk fails, as the OS would, once it has followed more links than the OS does, which on Windows counts
-// reparse points: the object manager symbolic links reaching the volume of path and of each absolute target, each
-// symlink and junction, and to apply a relative symlink target, the reparse points of the junctions in the path to its
-// directory, which Windows follows again. On Windows, the walk is in the \\?\ form absPath gives, which keeps Win32
-// from stripping a trailing dot or space from the last name of each path looked up.
+// directory. The walk fails once it has followed more than maxLinks links, and at the first of them if tooManyLinks
+// reports that path has more than the OS follows, unless visit is given, which is to see what path leads through even
+// then. On Windows, the walk is in the \\?\ form absPath gives, which keeps Win32 from stripping a trailing dot or
+// space from the last name of each path looked up.
 func walkPath(path string, mkdirs bool, visit func(fs.FileInfo) bool) (named, resolved string, err error) {
 	abs, err := absPath(path)
 	if err != nil {
 		return "", "", errs.Wrap(err)
 	}
-	w := pathWalker{visit: visit, path: path, mkdirs: mkdirs, reparses: volumeReparses(abs)}
+	w := pathWalker{visit: visit, path: path, abs: abs, mkdirs: mkdirs}
 	return w.walk(abs)
 }
 
 // pathWalker is the state of a walkPath call, shared by the walks through the targets of the junctions it meets.
 type pathWalker struct {
-	visit    func(fs.FileInfo) bool
-	path     string // the path walkPath was given
-	reparses int    // the links followed so far, counted as walkPath describes
-	mkdirs   bool
-	stopped  bool // whether visit has stopped the walk
-}
-
-// walkStep is what a pathWalker's walk had reached before a name was added to the path walked.
-type walkStep struct {
-	resolved string // where the path walked led
-	again    int    // the reparse points Windows counts in following the path walked again
+	visit   func(fs.FileInfo) bool
+	path    string // the path walkPath was given
+	abs     string // path as absPath gives it
+	links   int    // the symlinks and junctions followed so far
+	mkdirs  bool
+	stopped bool // whether visit has stopped the walk
 }
 
 // walk walks abs, an absolute path in the form absPath gives, as walkPath describes, returning empty paths if visit
@@ -412,13 +406,11 @@ func (w *pathWalker) walk(abs string) (named, resolved string, err error) {
 	sep := string(filepath.Separator)
 	vol := volumeName(abs)
 	// done is the symlink-free part of the path walked so far, named through any junction in it, and rest is the part
-	// still to walk. resolved is where done leads, and again is the number of reparse points of the junctions in done,
-	// and in the paths to where they lead, which Windows follows again from the root of done's volume to apply a
-	// relative symlink target. parents holds what these were before each name in done was added.
+	// still to walk. resolved is where done leads, and parents holds what resolved was before each name in done was
+	// added.
 	done, rest := vol+sep, abs[len(vol):]
 	resolved = done
-	again := 0
-	var parents []walkStep
+	var parents []string
 	for rest != "" {
 		var name string
 		name, rest, _ = strings.Cut(rest, sep)
@@ -428,8 +420,7 @@ func (w *pathWalker) walk(abs string) (named, resolved string, err error) {
 		case "..":
 			if len(done) > len(vol)+1 {
 				done = done[:max(strings.LastIndex(done, sep), len(vol)+1)]
-				last := parents[len(parents)-1]
-				resolved, again, parents = last.resolved, last.again, parents[:len(parents)-1]
+				resolved, parents = parents[len(parents)-1], parents[:len(parents)-1]
 			} else if runtime.GOOS == WindowsOS {
 				// This ".." is from a relative link target, as absPath leaves none in path.
 				return "", "", errs.Newf("a symlink in %s leads above the volume root", w.path)
@@ -453,14 +444,13 @@ func (w *pathWalker) walk(abs string) (named, resolved string, err error) {
 			return "", "", nil
 		}
 		var target string
-		var reparses int
-		var junction bool
+		var isLink, junction bool
 		if fi != nil {
-			if target, reparses, junction, err = readLink(file, fi); err != nil {
+			if target, isLink, junction, err = readLink(file, fi); err != nil {
 				return "", "", errs.Wrap(err)
 			}
 		}
-		if reparses == 0 {
+		if !isLink {
 			if junction && w.visit != nil {
 				// Its server follows it, so of what it leads through, only where that ends can be seen.
 				end, statErr := os.Stat(file)
@@ -483,18 +473,12 @@ func (w *pathWalker) walk(abs string) (named, resolved string, err error) {
 				}
 				return "", "", errs.Wrap(lstatErr)
 			}
-			parents = append(parents, walkStep{resolved: resolved, again: again})
+			parents = append(parents, resolved)
 			done, resolved = p, filepath.Join(resolved, name)
 			continue
 		}
-		// readLink gives a target with a leading separator if it starts at a root, and without if it goes on from the
-		// link's directory, which Windows follows again to apply it.
-		relative := target == "" || !os.IsPathSeparator(target[0])
-		w.reparses += reparses
-		if relative {
-			w.reparses += again
-		}
-		if w.reparses > maxReparses {
+		w.links++
+		if w.links > maxLinks || (w.links == 1 && w.visit == nil && tooManyLinks(w.abs)) {
 			return "", "", errs.Newf("too many symlinks in %s", w.path)
 		}
 		if hasStream {
@@ -505,28 +489,26 @@ func (w *pathWalker) walk(abs string) (named, resolved string, err error) {
 			// through the junction's name, and only resolved from where its target leads. A stream of the junction is
 			// named where it leads instead, as Windows opens one of the junction's own when not following links, and
 			// fails to open it with FILE_FLAG_BACKUP_SEMANTICS.
-			parents = append(parents, walkStep{resolved: resolved, again: again})
-			before := w.reparses
+			parents = append(parents, resolved)
 			var through string
 			if through, resolved, err = w.walk(target); err != nil || w.stopped {
 				return "", "", err
 			}
-			again += reparses + w.reparses - before
 			done = p
 			if hasStream {
 				done = through
 			}
 			continue
 		}
-		// A target with a leading separator restarts the walk at its root. A relative one goes on from the link's
-		// directory, even if its first name looks like a drive, such as "C:x".
-		if !relative {
+		// readLink gives an absolute target with a leading separator, which restarts the walk at its root. A relative
+		// one goes on from the link's directory, even if its first name looks like a drive, such as "C:x".
+		if target != "" && os.IsPathSeparator(target[0]) {
 			v := volumeName(target)
 			if v != "" {
 				vol = v
 			}
 			done, target = vol+sep, target[len(v):]
-			resolved, parents, again = done, nil, 0
+			resolved, parents = done, nil
 		}
 		rest = target + sep + rest
 	}

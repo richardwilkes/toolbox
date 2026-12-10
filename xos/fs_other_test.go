@@ -13,8 +13,12 @@ package xos_test
 
 import (
 	"os"
+	"syscall"
 	"testing"
 )
+
+// errTooManyLinks is the error the OS fails to open a path with for having more symlinks than it follows.
+const errTooManyLinks = syscall.ELOOP
 
 // createJunction fails the test, as only Windows has junctions.
 func createJunction(t *testing.T, _, _ string) {
