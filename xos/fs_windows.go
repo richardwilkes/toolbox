@@ -502,11 +502,10 @@ func openTarget(filename string) (dirHandle, string, error) {
 	return dirHandle{}, target, err
 }
 
-// cutStream cuts path, absolute and in the \\?\ form, at the first ":" in its last name into the file and what picks a
-// stream of it, such as "s", "s:$DATA", or ":$DATA" for its default stream, the file itself, reporting false if there
-// is none.
+// cutStream cuts path at the first ":" in its last name into the file and what picks a stream of it, such as "s",
+// "s:$DATA", or ":$DATA" for its default stream, the file itself, reporting false if there is none.
 func cutStream(path string) (file, stream string, found bool) {
-	i := max(strings.LastIndexByte(path, '\\'), len(volumeName(path)))
+	i := max(strings.LastIndexAny(path, `\/`), len(volumeName(path)))
 	j := strings.IndexByte(path[i:], ':')
 	if j < 0 {
 		return path, "", false

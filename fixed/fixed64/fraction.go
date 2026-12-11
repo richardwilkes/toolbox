@@ -19,7 +19,9 @@ import (
 
 // Fraction holds a fractional value.
 type Fraction[T fixed.Dx] struct {
-	Numerator   Int[T]
+	// Numerator is the value divided by Denominator.
+	Numerator Int[T]
+	// Denominator is the value Numerator is divided by. The methods treat a fraction whose Denominator is 0 as 0.
 	Denominator Int[T]
 }
 
@@ -80,7 +82,7 @@ func (f Fraction[T]) Add(other Fraction[T]) Fraction[T] {
 	o := other
 	o.Normalize()
 	return Fraction[T]{
-		Numerator:   n.Numerator.Mul(o.Denominator).Add(o.Numerator.Mul(n.Denominator)),
+		Numerator:   addSaturated(n.Numerator.Mul(o.Denominator), o.Numerator.Mul(n.Denominator)),
 		Denominator: n.Denominator.Mul(o.Denominator),
 	}
 }
@@ -92,9 +94,29 @@ func (f Fraction[T]) Sub(other Fraction[T]) Fraction[T] {
 	o := other
 	o.Normalize()
 	return Fraction[T]{
-		Numerator:   n.Numerator.Mul(o.Denominator).Sub(o.Numerator.Mul(n.Denominator)),
+		Numerator:   subSaturated(n.Numerator.Mul(o.Denominator), o.Numerator.Mul(n.Denominator)),
 		Denominator: n.Denominator.Mul(o.Denominator),
 	}
+}
+
+// addSaturated returns a + b, saturating to Maximum() or Minimum() rather than wrapping.
+func addSaturated[T fixed.Dx](a, b Int[T]) Int[T] {
+	sum := a + b
+	// The sum wraps only when both operands have the same sign and the sum does not.
+	if neg := a < 0; neg == (b < 0) && neg != (sum < 0) {
+		return saturated[T](neg)
+	}
+	return sum
+}
+
+// subSaturated returns a - b, saturating to Maximum() or Minimum() rather than wrapping.
+func subSaturated[T fixed.Dx](a, b Int[T]) Int[T] {
+	diff := a - b
+	// The difference wraps only when the operands have different signs and the difference's sign is not a's.
+	if neg := a < 0; neg != (b < 0) && neg != (diff < 0) {
+		return saturated[T](neg)
+	}
+	return diff
 }
 
 // Mul returns f * other.

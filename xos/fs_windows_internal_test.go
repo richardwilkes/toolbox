@@ -100,6 +100,11 @@ func TestCrossDeviceCopyIsPrivate(t *testing.T) {
 	c.NoError(err)
 	c.NoError(copyFileTo(src, srcInfo, d, "copy.txt"))
 	c.Equal(privateDACL, daclOf(t, filepath.Join(dir, "copy.txt")), "the copy must give only its owner access")
+	// The directory by its index stream, before a "/", so the path's ":" isn't in the copy's name.
+	d, err = openDir(dir + "::$INDEX_ALLOCATION/")
+	c.NoError(err)
+	c.NoError(copyFileTo(src, srcInfo, d, "slash.txt"))
+	c.Equal(privateDACL, daclOf(t, filepath.Join(dir, "slash.txt")), "the copy in a directory named with \"/\" too")
 }
 
 // TestRemoveIfEmptyKeepsFileGivenStream verifies that removeIfEmpty, without failing, leaves in place and read-only a

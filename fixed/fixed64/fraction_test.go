@@ -124,6 +124,13 @@ func testFractionArithmeticAndSimplify[T fixed.Dx](t *testing.T) {
 	quot := frac1.Div(frac2)
 	c.Equal("3/2", quot.Simplify().String())
 
+	// A numerator past the type's range saturates, as Mul does, rather than wrapping.
+	one := fixed64.NewFraction[T]("1")
+	maxFrac := fixed64.Fraction[T]{Numerator: fixed64.Maximum[T](), Denominator: fixed64.FromInteger[T](1)}
+	c.Equal(maxFrac, maxFrac.Add(one))
+	minFrac := fixed64.Fraction[T]{Numerator: fixed64.Minimum[T](), Denominator: fixed64.FromInteger[T](1)}
+	c.Equal(minFrac, minFrac.Sub(one))
+
 	simple := fixed64.NewFraction[T]("2/4").Simplify()
 	c.Equal("1/2", simple.String())
 

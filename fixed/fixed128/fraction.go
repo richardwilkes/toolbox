@@ -18,7 +18,9 @@ import (
 
 // Fraction holds a fractional value.
 type Fraction[T fixed.Dx] struct {
-	Numerator   Int[T]
+	// Numerator is the value divided by Denominator.
+	Numerator Int[T]
+	// Denominator is the value Numerator is divided by. The methods treat a fraction whose Denominator is 0 as 0.
 	Denominator Int[T]
 }
 

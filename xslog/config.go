@@ -24,9 +24,13 @@ const LogFlagPriority = -5
 
 // Config holds the configuration for logging.
 type Config struct {
+	// RotatorCfg configures the log file.
 	RotatorCfg Rotator
-	LogLevel   LevelValue
-	Console    bool
+	// LogLevel is the minimum level logged. Defaults to slog.LevelInfo.
+	LogLevel LevelValue
+	// Console copies the log output to stdout when true. Its value when AddFlags is called is the default: if true,
+	// AddFlags adds the -quiet and -q flags to turn it off; otherwise, the -console flag to turn it on.
+	Console bool
 }
 
 // AddFlags adds command-line flags for configuring logging, plus a post-parse function that sets up the default slog

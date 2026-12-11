@@ -34,6 +34,8 @@ var _ slog.Handler = &PrettyHandler{}
 // PrettyOptions configures a PrettyHandler.
 type PrettyOptions struct {
 	slog.HandlerOptions
+	// ColorSupportOverride is the terminal kind to format output for. Leave it as xterm.InvalidKind to detect the kind
+	// from the writer.
 	ColorSupportOverride xterm.Kind
 }
 

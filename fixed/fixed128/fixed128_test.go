@@ -160,6 +160,15 @@ func testAddSub[T fixed.Dx](t *testing.T) {
 	}
 	c.Equal(fixed128.FromStringForced[T](answer), twelvePointThirtyFour.Add(ninetyPointZeroSix))
 	c.Equal(answer, twelvePointThirtyFour.Add(ninetyPointZeroSix).String())
+
+	// A result past either bound saturates rather than wrapping.
+	maximum := fixed128.Maximum[T]()
+	minimum := fixed128.Minimum[T]()
+	c.Equal(maximum, maximum.Add(one))
+	c.Equal(minimum, minimum.Add(one.Neg()))
+	c.Equal(minimum, minimum.Sub(one))
+	c.Equal(maximum, fixed128.Int[T]{}.Sub(minimum))
+	c.Equal("-0."+strings.Repeat("0", fixed128.MaxDecimalDigits[T]()-1)+"1", maximum.Add(minimum).String())
 }
 
 func TestMulDiv(t *testing.T) {
@@ -482,6 +491,9 @@ func testIncDec[T fixed.Dx](t *testing.T) {
 	c.Equal(negativeOne, zero.Dec())
 	c.Equal(zero, one.Dec())
 	c.Equal(fixed128.FromInteger[T](-2), negativeOne.Dec())
+
+	c.Equal(fixed128.Maximum[T](), fixed128.Maximum[T]().Inc())
+	c.Equal(fixed128.Minimum[T](), fixed128.Minimum[T]().Dec())
 }
 
 func TestAs(t *testing.T) {

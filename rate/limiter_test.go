@@ -79,9 +79,9 @@ func TestIdleLimiterRunsNoGoroutine(t *testing.T) {
 
 func TestUse(t *testing.T) {
 	c := check.New(t)
-	rl := rate.New(100, 100*time.Millisecond)
-	endAfter := time.Now().Add(250 * time.Millisecond)
-	for endAfter.After(time.Now()) {
+	rl := rate.New(100, 250*time.Millisecond)
+	// Fill two periods, so LastUsed is 100 whether it is checked in the second period or the third.
+	for range 200 {
 		err := <-rl.Use(1)
 		c.NoError(err)
 	}
@@ -148,7 +148,8 @@ func TestUseAmountGreaterThanCapacity(t *testing.T) {
 
 func TestQueuedRequestRejectedWhenParentCapLowered(t *testing.T) {
 	c := check.New(t)
-	parent := rate.New(100, 50*time.Millisecond)
+	// No period ends within this test, so only SetCap can settle the queued request.
+	parent := rate.New(100, time.Minute)
 	child := parent.New(100)
 
 	// Consume all of the parent's capacity so the child's request must wait for the next tick.
@@ -184,20 +185,21 @@ func TestUseOnClosedLimiter(t *testing.T) {
 
 func TestUseWaiting(t *testing.T) {
 	c := check.New(t)
-	rl := rate.New(100, 50*time.Millisecond)
+	const period = 50 * time.Millisecond
+	start := time.Now() // No later than the start of the first period.
+	rl := rate.New(100, period)
 
 	err := <-rl.Use(100)
 	c.NoError(err)
 
-	start := time.Now()
 	doneCh := rl.Use(50)
 
 	select {
 	case err = <-doneCh:
 		c.NoError(err)
 		elapsed := time.Since(start)
-		c.True(elapsed >= 40*time.Millisecond) // Should wait at least close to the period
-	case <-time.After(200 * time.Millisecond):
+		c.True(elapsed >= period, "request was granted after %v, before the first period ended", elapsed)
+	case <-time.After(5 * time.Second):
 		t.Error("Request should have completed after reset period")
 	}
 
@@ -214,7 +216,8 @@ func TestUseFIFOOrdering(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := check.New(t)
-			rl := rate.New(15, 100*time.Millisecond)
+			// No period ends within this test, so whether a request was granted is settled when Use or SetCap returns.
+			rl := rate.New(15, time.Minute)
 			defer rl.Close()
 			use := func(amount int) <-chan error {
 				if tc.siblings {
@@ -223,7 +226,7 @@ func TestUseFIFOOrdering(t *testing.T) {
 				return rl.Use(amount)
 			}
 
-			// Use part of the capacity so a large request must wait for the next period while spare capacity remains.
+			// Use part of the capacity so a large request must wait while spare capacity remains.
 			c.NoError(<-use(10))
 
 			big := use(10)
@@ -233,7 +236,6 @@ func TestUseFIFOOrdering(t *testing.T) {
 			small1 := use(1)
 			small2 := use(1)
 
-			// Each check runs right after submission or the start of a period, so no period can have ended in between.
 			assertPending := func(ch <-chan error, name string) {
 				select {
 				case err := <-ch:
@@ -241,23 +243,30 @@ func TestUseFIFOOrdering(t *testing.T) {
 				default:
 				}
 			}
+			assertGranted := func(ch <-chan error, name string) {
+				select {
+				case err := <-ch:
+					c.NoError(err)
+				default:
+					t.Fatalf("%s was not granted once there was room for it", name)
+				}
+			}
 			assertPending(small1, "small1")
 			assertPending(small2, "small2")
 
-			select {
-			case err := <-big:
-				c.NoError(err)
-			case <-time.After(2 * time.Second):
-				t.Fatal("large request was starved and never completed")
-			}
+			// Make room for big, leaving 5 units free.
+			rl.SetCap(25)
+			assertGranted(big, "big")
 
 			// The small requests fit beside big, but big2 does not, so they must keep waiting behind it.
 			assertPending(small1, "small1")
 			assertPending(small2, "small2")
 
-			c.NoError(<-big2)
-			c.NoError(<-small1)
-			c.NoError(<-small2)
+			// Make room for the rest.
+			rl.SetCap(32)
+			assertGranted(big2, "big2")
+			assertGranted(small1, "small1")
+			assertGranted(small2, "small2")
 		})
 	}
 }
@@ -416,24 +425,22 @@ func (ctx *trackingContext) AfterFunc(f func()) func() bool {
 
 func TestUseContextUnregistersWhenSettled(t *testing.T) {
 	for _, tc := range []struct {
-		settle func(rate.Limiter) // Settles the waiting request when the end of the period will not.
+		settle func(rate.Limiter) // Settles the waiting request.
 		name   string
-		period time.Duration
 		failed bool
 	}{
-		{name: "granted", period: 50 * time.Millisecond},
-		{name: "failed", period: time.Minute, settle: rate.Limiter.Close, failed: true},
+		{name: "granted", settle: func(rl rate.Limiter) { rl.SetCap(20) }},
+		{name: "failed", settle: rate.Limiter.Close, failed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := check.New(t)
-			rl := rate.New(10, tc.period)
+			// No period ends within this test, so the request waits for settle.
+			rl := rate.New(10, time.Minute)
 			defer rl.Close()
 			c.NoError(<-rl.Use(10))
 			ctx := &trackingContext{Context: t.Context()}
 			done := rl.UseContext(ctx, 10)
-			if tc.settle != nil {
-				tc.settle(rl)
-			}
+			tc.settle(rl)
 			err := <-done
 			c.Equal(tc.failed, err != nil, "unexpected outcome: %v", err)
 			c.Equal(int32(1), ctx.registered.Load(), "request did not wait")
@@ -444,7 +451,10 @@ func TestUseContextUnregistersWhenSettled(t *testing.T) {
 
 func TestLastUsed(t *testing.T) {
 	c := check.New(t)
-	rl := rate.New(100, 50*time.Millisecond)
+	// Each check lands in its intended period unless a stall lasts nearly a whole period.
+	const period = 500 * time.Millisecond
+	rl := rate.New(100, period)
+	created := time.Now() // No earlier than the start of the first period.
 
 	c.Equal(0, rl.LastUsed())
 
@@ -456,7 +466,8 @@ func TestLastUsed(t *testing.T) {
 	c.NoError(err)
 	c.Equal(0, rl.LastUsed())
 
-	time.Sleep(60 * time.Millisecond)
+	// Sleep only until the first period ends, so a stall above shortens the sleep instead of delaying the check below.
+	time.Sleep(time.Until(created.Add(period)))
 
 	// After the reset, LastUsed reflects the previous period's usage.
 	err = <-rl.Use(10)
@@ -468,7 +479,8 @@ func TestLastUsed(t *testing.T) {
 
 func TestHierarchicalLimiters(t *testing.T) {
 	c := check.New(t)
-	parent := rate.New(100, time.Second)
+	// No period ends within this test, so whether a request was granted is settled when Use returns.
+	parent := rate.New(100, time.Minute)
 	child1 := parent.New(60)
 	child2 := parent.New(80)
 
@@ -482,14 +494,11 @@ func TestHierarchicalLimiters(t *testing.T) {
 	err = <-child1.Use(20)
 	c.NoError(err)
 
-	// child1 is now at its capacity, so this cannot succeed immediately.
-	done := child1.Use(10)
+	// child1 is now at its capacity, so this must be queued until the next period.
 	select {
-	case err = <-done:
-		c.HasError(err)
-		c.Contains(err.Error(), "capacity")
-	case <-time.After(10 * time.Millisecond):
-		// Queued until the next period, which is also acceptable.
+	case err = <-child1.Use(10):
+		t.Fatalf("child1 request at its capacity was not queued: %v", err)
+	default:
 	}
 
 	// The parent has only 10 left, so child2 can use exactly 10 more right away, but no more.
@@ -585,7 +594,8 @@ func TestConcurrentUse(t *testing.T) {
 func TestWaitingRequestsClearedOnClose(t *testing.T) {
 	for _, child := range []bool{false, true} {
 		c := check.New(t)
-		root := rate.New(100, time.Second)
+		// No period ends within this test, so only Close can settle the waiting request.
+		root := rate.New(100, time.Minute)
 		rl := root
 		if child {
 			rl = root.New(100)
@@ -595,17 +605,13 @@ func TestWaitingRequestsClearedOnClose(t *testing.T) {
 		c.NoError(err)
 
 		doneCh := rl.Use(50)
-
-		go func() {
-			time.Sleep(10 * time.Millisecond)
-			rl.Close()
-		}()
+		rl.Close()
 
 		select {
 		case err = <-doneCh:
 			c.HasError(err)
 			c.Contains(err.Error(), "Limiter is closed")
-		case <-time.After(100 * time.Millisecond):
+		default:
 			t.Errorf("Waiting request should have been canceled (child: %v)", child)
 		}
 		root.Close()

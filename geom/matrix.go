@@ -17,11 +17,17 @@ import (
 
 // Matrix holds a 2D affine transformation matrix.
 type Matrix struct {
+	// ScaleX is the coefficient of x in the transformed x.
 	ScaleX float32 `json:"scale_x"`
-	SkewX  float32 `json:"skew_x"`
+	// SkewX is the coefficient of y in the transformed x.
+	SkewX float32 `json:"skew_x"`
+	// TransX is the translation added to the transformed x.
 	TransX float32 `json:"trans_x"`
-	SkewY  float32 `json:"skew_y"`
+	// SkewY is the coefficient of x in the transformed y.
+	SkewY float32 `json:"skew_y"`
+	// ScaleY is the coefficient of y in the transformed y.
 	ScaleY float32 `json:"scale_y"`
+	// TransY is the translation added to the transformed y.
 	TransY float32 `json:"trans_y"`
 }
 

@@ -291,9 +291,9 @@ func TestGZipWrapServesRangesUncompressed(t *testing.T) {
 	}
 }
 
-// TestGZipWrapAcceptEncodingNegotiation verifies that q-values are honored, gzip matches only as a whole coding, and a
-// wildcard accepts gzip unless gzip is explicitly refused, and that every response carries Vary: Accept-Encoding so
-// caches do not serve one client's encoding to another.
+// TestGZipWrapAcceptEncodingNegotiation verifies that q-values are honored, gzip matches only as a whole coding, x-gzip
+// counts as gzip unless gzip is named too, and a wildcard accepts gzip unless gzip is explicitly refused, and that
+// every response carries Vary: Accept-Encoding so caches do not serve one client's encoding to another.
 func TestGZipWrapAcceptEncodingNegotiation(t *testing.T) {
 	c := check.New(t)
 	for _, tc := range []struct {
@@ -310,7 +310,9 @@ func TestGZipWrapAcceptEncodingNegotiation(t *testing.T) {
 		{acceptEncoding: "gzip ; q=0", wantGzip: false}, // Refusal with whitespace.
 		{acceptEncoding: "deflate, gzip;q=0", wantGzip: false},
 		{acceptEncoding: "gzip;q=0, *", wantGzip: false}, // Explicit refusal overrides the wildcard.
-		{acceptEncoding: "x-gzip", wantGzip: false},      // Must not match as a substring.
+		{acceptEncoding: "x-gzip", wantGzip: true},       // Equivalent to gzip.
+		{acceptEncoding: "gzip;q=0, x-gzip", wantGzip: false},
+		{acceptEncoding: "x-gzip;q=0, *", wantGzip: false}, // Refusing x-gzip overrides the wildcard.
 		{acceptEncoding: "identity", wantGzip: false},
 		{acceptEncoding: "*;q=0", wantGzip: false},
 		{acceptEncoding: "", wantGzip: false}, // Header absent.

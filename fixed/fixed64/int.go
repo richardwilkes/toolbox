@@ -213,14 +213,16 @@ func FromStringForced[T fixed.Dx](str string) Int[T] {
 	return f
 }
 
-// AsInteger returns the equivalent value in the destination type.
+// AsInteger returns the value, truncated toward zero, in the destination type. A whole part outside the destination
+// type's range wraps, as a Go integer conversion does; use AsIntegerChecked() to detect that.
 //
 // Deprecated: Use f.AsInteger[TO]() instead.
 func AsInteger[T fixed.Dx, TO xmath.Integer](f Int[T]) TO {
 	return f.AsInteger[TO]()
 }
 
-// AsInteger returns the equivalent value in the destination type.
+// AsInteger returns the value, truncated toward zero, in the destination type. A whole part outside the destination
+// type's range wraps, as a Go integer conversion does; use AsIntegerChecked() to detect that.
 func (f Int[T]) AsInteger[TO xmath.Integer]() TO {
 	return TO(int64(f) / Multiplier[T]())
 }
@@ -297,12 +299,14 @@ func (f Int[T]) AsFloatChecked[TO xmath.Float]() (TO, error) {
 	return n, nil
 }
 
-// Add returns this value plus the passed-in value. It exists for text templates, since Go code can use + directly.
+// Add returns this value plus the passed-in value, wrapping on overflow as + does. It exists for text templates, since
+// Go code can use + directly.
 func (f Int[T]) Add(value Int[T]) Int[T] {
 	return f + value
 }
 
-// Sub returns this value minus the passed-in value. It exists for text templates, since Go code can use - directly.
+// Sub returns this value minus the passed-in value, wrapping on overflow as - does. It exists for text templates, since
+// Go code can use - directly.
 func (f Int[T]) Sub(value Int[T]) Int[T] {
 	return f - value
 }
@@ -428,12 +432,12 @@ func (f Int[T]) Max(value Int[T]) Int[T] {
 	return value
 }
 
-// Inc returns the value incremented by 1.
+// Inc returns the value incremented by 1, wrapping on overflow as + does.
 func (f Int[T]) Inc() Int[T] {
 	return f + Int[T](Multiplier[T]())
 }
 
-// Dec returns the value decremented by 1.
+// Dec returns the value decremented by 1, wrapping on overflow as - does.
 func (f Int[T]) Dec() Int[T] {
 	return f - Int[T](Multiplier[T]())
 }

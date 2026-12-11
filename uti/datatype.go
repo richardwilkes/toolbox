@@ -152,9 +152,14 @@ var (
 // DataType describes a Uniform Type Identifier (UTI) and its relationships to other UTIs, MIME types, and file
 // extensions. Once registered, its fields should not be modified without first unregistering it.
 type DataType struct {
-	UTI        string
-	Parents    []*DataType
-	MimeTypes  []string
+	// UTI is the identifier, such as "public.png". Lookups by it ignore case.
+	UTI string
+	// Parents are the DataTypes this one directly conforms to.
+	Parents []*DataType
+	// MimeTypes are the MIME types that identify this DataType. Lookups by them ignore case.
+	MimeTypes []string
+	// Extensions are the file extensions, each with its leading dot, that identify this DataType. Lookups by them
+	// ignore case.
 	Extensions []string
 }
 

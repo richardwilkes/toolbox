@@ -203,14 +203,16 @@ func FromStringForced[T fixed.Dx](str string) Int[T] {
 	return f
 }
 
-// AsInteger returns the equivalent value in the destination type.
+// AsInteger returns the value, truncated toward zero, in the destination type. A whole part outside the destination
+// type's range wraps, as a Go integer conversion does; use AsIntegerChecked() to detect that.
 //
 // Deprecated: Use f.AsInteger[TO]() instead.
 func AsInteger[T fixed.Dx, TO xmath.Integer](f Int[T]) TO {
 	return f.AsInteger[TO]()
 }
 
-// AsInteger returns the equivalent value in the destination type.
+// AsInteger returns the value, truncated toward zero, in the destination type. A whole part outside the destination
+// type's range wraps, as a Go integer conversion does; use AsIntegerChecked() to detect that.
 func (f Int[T]) AsInteger[TO xmath.Integer]() TO {
 	return TO(f.data.Div(multiplier[T]()).AsInt64())
 }
@@ -274,14 +276,34 @@ func (f Int[T]) AsFloatChecked[TO xmath.Float]() (TO, error) {
 	return n, nil
 }
 
-// Add adds this value to the passed-in value, returning a new value.
+// Add adds this value to the passed-in value, returning a new value. A result too large for the type saturates to
+// Maximum() or Minimum().
 func (f Int[T]) Add(value Int[T]) Int[T] {
-	return Int[T]{data: f.data.Add(value.data)}
+	sum := f.data.Add(value.data)
+	// The sum wraps only when both operands have the same sign and the sum does not.
+	if neg := f.data.Sign() < 0; neg == (value.data.Sign() < 0) && neg != (sum.Sign() < 0) {
+		return saturated[T](neg)
+	}
+	return Int[T]{data: sum}
 }
 
-// Sub subtracts the passed-in value from this value, returning a new value.
+// Sub subtracts the passed-in value from this value, returning a new value. A result too large for the type saturates
+// to Maximum() or Minimum().
 func (f Int[T]) Sub(value Int[T]) Int[T] {
-	return Int[T]{data: f.data.Sub(value.data)}
+	diff := f.data.Sub(value.data)
+	// The difference wraps only when the operands have different signs and the difference's sign is not f's.
+	if neg := f.data.Sign() < 0; neg != (value.data.Sign() < 0) && neg != (diff.Sign() < 0) {
+		return saturated[T](neg)
+	}
+	return Int[T]{data: diff}
+}
+
+// saturated returns the bound an out-of-range value is clamped to.
+func saturated[T fixed.Dx](neg bool) Int[T] {
+	if neg {
+		return Minimum[T]()
+	}
+	return Maximum[T]()
 }
 
 // Mul multiplies this value by the passed-in value, returning a new value. A result too large for the type saturates to
@@ -455,12 +477,12 @@ func (f Int[T]) Max(value Int[T]) Int[T] {
 	return value
 }
 
-// Inc returns the value incremented by 1.
+// Inc returns the value incremented by 1, saturating to Maximum().
 func (f Int[T]) Inc() Int[T] {
 	return f.Add(Multiplier[T]())
 }
 
-// Dec returns the value decremented by 1.
+// Dec returns the value decremented by 1, saturating to Minimum().
 func (f Int[T]) Dec() Int[T] {
 	return f.Sub(Multiplier[T]())
 }

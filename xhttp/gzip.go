@@ -65,21 +65,26 @@ func GZipWrap(next http.Handler) http.Handler {
 }
 
 // acceptsGzip reports whether the Accept-Encoding header value accepts gzip, parsing codings and q-values per RFC 7231,
-// so "gzip;q=0" refuses it. Only a whole "gzip" coding, matched case-insensitively, names it; if none does, a "*" with
-// a non-zero q-value accepts it.
+// so "gzip;q=0" refuses it. Only a whole "gzip" coding, matched case-insensitively, names it; if none does, an "x-gzip"
+// coding, which RFC 9110 makes equivalent, decides; if neither appears, a "*" with a non-zero q-value accepts it.
 func acceptsGzip(acceptEncoding string) bool {
-	gzipQ := -1.0 // q-value of an explicit "gzip" coding, or -1 if absent
-	starQ := -1.0 // q-value of a "*" wildcard coding, or -1 if absent
+	gzipQ := -1.0  // q-value of an explicit "gzip" coding, or -1 if absent
+	xGzipQ := -1.0 // q-value of an "x-gzip" coding, or -1 if absent
+	starQ := -1.0  // q-value of a "*" wildcard coding, or -1 if absent
 	for part := range strings.SplitSeq(acceptEncoding, ",") {
 		switch coding, q := parseCoding(part); coding {
 		case "gzip":
 			gzipQ = q
+		case "x-gzip":
+			xGzipQ = q
 		case "*":
 			starQ = q
 		}
 	}
-	if gzipQ >= 0 {
-		return gzipQ > 0
+	for _, q := range []float64{gzipQ, xGzipQ} {
+		if q >= 0 {
+			return q > 0
+		}
 	}
 	return starQ > 0
 }

@@ -22,8 +22,10 @@ var LineBoundsEpsilon float32 = 0.0001
 
 // Line holds the start and end points of a line.
 type Line struct {
+	// Start is the point the line begins at.
 	Start Point
-	End   Point
+	// End is the point the line ends at.
+	End Point
 }
 
 // NewLine creates a new line from the specified start and end points.
