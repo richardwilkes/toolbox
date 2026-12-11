@@ -25,7 +25,7 @@ import (
 	"testing/iotest"
 	"unicode/utf8"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/richardwilkes/toolbox/v3/check"
 	"github.com/richardwilkes/toolbox/v3/num128"

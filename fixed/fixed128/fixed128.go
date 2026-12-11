@@ -23,7 +23,7 @@ import (
 	"github.com/richardwilkes/toolbox/v3/num128"
 	"github.com/richardwilkes/toolbox/v3/xmath"
 	"github.com/richardwilkes/toolbox/v3/xstrings"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // Int holds a fixed-point value. Values are truncated, not rounded.

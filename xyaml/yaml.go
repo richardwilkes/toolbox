@@ -19,7 +19,7 @@ import (
 	"github.com/richardwilkes/toolbox/v3/xio"
 	"github.com/richardwilkes/toolbox/v3/xos"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // Load decodes the YAML file at 'path' into 'data'.

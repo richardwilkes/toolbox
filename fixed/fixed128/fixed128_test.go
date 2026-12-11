@@ -21,7 +21,7 @@ import (
 	"github.com/richardwilkes/toolbox/v3/fixed"
 	"github.com/richardwilkes/toolbox/v3/fixed/fixed128"
 	"github.com/richardwilkes/toolbox/v3/fixed/fixed64"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // TestFromStringLeadingPlus verifies that a leading "+" is accepted, even before an empty integer part, as in fixed64.
