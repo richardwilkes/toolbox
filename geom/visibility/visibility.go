@@ -13,6 +13,7 @@ import (
 	"cmp"
 	"maps"
 	"math"
+	"math/bits"
 	"slices"
 	"sort"
 
@@ -132,26 +133,30 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 	spanY := float64(maxY) - float64(minY)
 	eps := pointEpsilon(min(spanX, spanY), max(spanX, spanY))
 	work := make([]geom.Line, 0, len(finiteLines))
-	byIndex := make(map[geom.Line]int, len(finiteLines))
-	var qt quadtree.QuadTree[geom.Line]
-	// The quadtree rejects a line whose padded bounds overflow, so such a line is a candidate for every line instead.
-	var unindexed []geom.Line
+	// bounds holds each line's padded bounds, lengths its length, and reach the float32 resolution of its largest
+	// coordinate.
+	bounds := make([]geom.Rect, 0, len(finiteLines))
+	lengths := make([]float64, 0, len(finiteLines))
+	reach := make([]float64, 0, len(finiteLines))
+	seen := newLineIndex(len(finiteLines))
 	for _, line := range finiteLines {
 		// A line shorter than the tolerance obstructs nothing, but would still cut the lines it meets.
 		if line.Start.EqualWithin(line.End, eps) {
 			continue
 		}
-		// Dropping duplicates returns their shared portion once and makes every work entry unique, so that a quadtree
-		// candidate equal to a line can only be the line itself.
-		if _, exists := byIndex[line]; exists {
+		// Dropping duplicates returns their shared portion once.
+		if seen.add(work, line, false) != len(work) {
 			continue
 		}
-		byIndex[line] = len(work)
 		work = append(work, line)
-		if !qt.Insert(line) {
-			unindexed = append(unindexed, line)
-		}
+		bounds = append(bounds, line.Bounds())
+		dx := float64(line.End.X) - float64(line.Start.X)
+		dy := float64(line.End.Y) - float64(line.Start.Y)
+		lengths = append(lengths, math.Sqrt(dx*dx+dy*dy))
+		reach = append(reach, resolution(line))
 	}
+	// A line whose padded bounds overflow is not indexed, and is a candidate for every line instead.
+	finder, unindexed := newLineFinder(bounds)
 	// First pass: visit every intersecting pair from both sides, recording single-point crossings as cut points and
 	// joining collinear overlapping lines into groups with a union-find, since the pieces of an overlap have to be
 	// carved identically for every line that contains them.
@@ -171,36 +176,50 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 	// A line is not cut at a crossing within the tolerance of one of its endpoints, but ignoring the crossing would
 	// leave the line overshooting the other, or the two still crossing when it is that close to an endpoint of both, so
 	// the other line is cut at that endpoint instead, or the two endpoints are merged. Vertices are tracked by
-	// position, so merging one moves it for every line that has it. merged maps a vertex to the one it was merged into,
-	// and near records the crossings near each vertex, which decide where it ends up once every crossing has been seen.
-	merged := make(map[geom.Point]geom.Point)
-	vertex := func(pt geom.Point) geom.Point {
-		for {
-			next, ok := merged[pt]
-			if !ok {
-				return pt
-			}
-			if after, found := merged[next]; found {
-				merged[pt] = after
-			}
-			pt = next
+	// position, so merging one moves it for every line that has it. verts numbers them, and vertices holds what is
+	// known of each, such as the crossings near it, which decide where it ends up once every crossing has been seen.
+	type vertexInfo struct {
+		at       []geom.Point // The crossings near the vertex.
+		incident []int        // The lines that end or are cut at the vertex.
+		to       geom.Point   // Where the vertex has moved, if moved is set.
+		parent   int32        // The vertex it was merged into, or itself.
+		root     int32        // The vertex leading its group, once the groups are made.
+		degree   int32        // How many lines end at the vertex.
+		pinned   bool         // Whether the vertex must not move onto one of the crossings near it.
+		moved    bool
+	}
+	var verts pointIndex
+	var vertices []vertexInfo
+	// vertex returns the number of the vertex at pt, adding it if it is new.
+	vertex := func(pt geom.Point) int {
+		v := verts.add(pt)
+		if v == len(vertices) {
+			vertices = append(vertices, vertexInfo{parent: int32(v)})
+		}
+		return v
+	}
+	// leader returns the vertex leading the group v was merged into.
+	leader := func(v int) int {
+		for int(vertices[v].parent) != v {
+			vertices[v].parent = vertices[vertices[v].parent].parent
+			v = int(vertices[v].parent)
+		}
+		return v
+	}
+	merge := func(a, b int) {
+		if v, w := leader(a), leader(b); v != w {
+			vertices[w].parent = int32(v)
 		}
 	}
-	merge := func(a, b geom.Point) {
-		if v, w := vertex(a), vertex(b); v != w {
-			merged[w] = v
-		}
-	}
-	type nearCrossings struct {
-		at     []geom.Point // The crossings near the vertex.
-		pinned bool         // Whether the vertex must not move onto one of them.
-	}
-	near := make(map[geom.Point]nearCrossings)
-	note := func(v, pt geom.Point) {
-		if c := near[v]; !slices.Contains(c.at, pt) {
+	// note records the crossing pt as near the vertex at at, whose number it returns. A vertex keeps the signs its zero
+	// coordinates had when it last gained a crossing or was pinned.
+	note := func(at, pt geom.Point) int {
+		v := vertex(at)
+		if c := &vertices[v]; !slices.Contains(c.at, pt) {
 			c.at = append(c.at, pt)
-			near[v] = c
+			verts.pts[v] = at
 		}
+		return v
 	}
 	grouped := false
 	var touches []geom.Point
@@ -211,23 +230,38 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 	}
 	// pairs lists, by index, each line with each other line it is intersected with, and cutBy the line whose crossing
 	// gave each cut. stoodIn lists, for each line, the crossings it is cut at another line's endpoint in place of.
-	var pairs [][2]int32
+	var pairs []int32
+	pairEnds := make([]int, len(work))
 	var cutBy []int32
 	var stoodIn [][]standIn
+	// candidates holds the lines whose padded bounds meet those of the line at hand, by index, in order, with the
+	// unindexed ones last. The order decides which of several points that are as good as each other wins.
+	var candidates []int32
 	for i, line := range work {
 		from := len(cuts)
-		for _, candidate := range append(qt.FindIntersects(line.Bounds()), unindexed...) {
-			if candidate == line {
+		candidates = append(finder.appendMeeting(candidates[:0], bounds[i]), unindexed...)
+		for _, at := range candidates {
+			j := int(at)
+			if j == i {
 				continue
 			}
-			j := byIndex[candidate]
-			pairs = append(pairs, [2]int32{int32(i), int32(j)})
+			candidate := work[j]
 			// Intersecting each pair in the same order from both sides gives both lines the identical crossing.
 			a, b := line, candidate
 			if j < i {
 				a, b = b, a
 			}
-			pts, count := segmentIntersection(a.Start, a.End, b.Start, b.End)
+			// Nothing below finds anything for two lines when either stays farther from the line through the other
+			// than any point of one can lie from the other and still count as meeting it or lying beside it: a cut
+			// point lies within the tolerance of its line, and beside another within that line's resolution. Most
+			// lines whose bounds meet are that far apart.
+			margin := 2*float64(eps) + 4*(reach[i]+reach[j])
+			pts, count, apart := intersectUnlessApart(a.Start, a.End, b.Start, b.End, margin*lengths[min(i, j)],
+				margin*lengths[max(i, j)])
+			if apart {
+				continue
+			}
+			pairs = append(pairs, at)
 			if count == 2 {
 				ri, rj := find(i), find(j)
 				if ri != rj {
@@ -243,7 +277,8 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 			// Cutting a line at a crossing rounded to float32 can shift its pieces across the endpoint of a line ending
 			// within that rounding error of it, so such an endpoint is treated as a crossing near that endpoint. One
 			// within the tolerance of the actual crossing is handled along with it.
-			touches = appendTouches(append(touches[:0], pts[:count]...), a, b)
+			touches = appendBeside(appendBeside(append(touches[:0], pts[:count]...), a, reach[min(i, j)], b.Start, b.End), b,
+				reach[max(i, j)], a.Start, a.End)
 			for k, pt := range touches {
 				if k >= count && count != 0 && pt.EqualWithin(pts[0], eps) {
 					continue
@@ -259,19 +294,18 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 					}
 				case nearMine:
 					if mine != theirs {
-						note(mine, pt)
-						note(theirs, pt)
-						merge(mine, theirs)
+						v := note(mine, pt)
+						merge(v, note(theirs, pt))
 					}
 				default:
-					note(theirs, pt)
+					v := note(theirs, pt)
 					// collectLines would drop a cut within the tolerance of this line's own endpoint. This line's
 					// endpoint can lie farther than the tolerance from the crossing, so it must not move onto it.
 					if end, ok := nearestEnd(line, theirs, eps); ok {
-						c := near[end]
-						c.pinned = true
-						near[end] = c
-						merge(end, theirs)
+						w := vertex(end)
+						verts.pts[w] = end
+						vertices[w].pinned = true
+						merge(w, v)
 					} else {
 						cuts = append(cuts, theirs)
 						cutBy = append(cutBy, int32(j))
@@ -284,6 +318,7 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 			}
 		}
 		cutRanges[i] = [2]int{from, len(cuts)}
+		pairEnds[i] = len(pairs)
 	}
 	// A cut point can, like an endpoint, lie beside another line to within the float32 resolution of that line's
 	// coordinates, as where two lines cross beside a third running nearly parallel to one of them. The pieces ending
@@ -291,14 +326,14 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 	// one of its endpoints, where collectLines would drop the cut. Each line's cuts are sorted along it, so that only
 	// those lying where it passes that close to another line are checked against that line, bar the ones that line gave
 	// it, each of which is a cut of that line too or one of its endpoints.
-	var extra [][]geom.Point
 	if len(cuts) != 0 {
 		// along holds each line's cuts sorted along it, which cutBy is reordered to match, keys the squared distance of
 		// each from the start of its line, and off how far each line's cuts lie from it at most. cuts itself keeps its
-		// order, which breaks ties when it is sorted below.
+		// order, which breaks ties when a line given more cuts is sorted below.
 		along := make([]geom.Point, len(cuts))
 		keys := make([]float64, len(cuts))
 		off := make([]float64, len(work))
+		var extra [][]geom.Point
 		type cutAlong struct {
 			key float64
 			pt  geom.Point
@@ -308,7 +343,7 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 		for i, line := range work {
 			dx := float64(line.End.X) - float64(line.Start.X)
 			dy := float64(line.End.Y) - float64(line.Start.Y)
-			length := math.Sqrt(dx*dx + dy*dy)
+			length := lengths[i]
 			r := cutRanges[i]
 			sorted = sorted[:0]
 			for k := r[0]; k < r[1]; k++ {
@@ -331,10 +366,21 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 				return
 			}
 			line := work[i]
-			lo, hi := keysBeside(line, resolution(line), work[j], off[j])
-			k, _ := slices.BinarySearch(keys[r[0]:r[1]], lo)
+			lo, hi := keysBeside(line, lengths[i], reach[i], work[j], lengths[j], off[j])
+			if lo > keys[r[1]-1] || hi < keys[r[0]] {
+				return
+			}
+			// The first key no less than lo is found by bisection.
+			k, end := r[0], r[1]
+			for k < end {
+				if mid := int(uint(k+end) >> 1); keys[mid] < lo {
+					k = mid + 1
+				} else {
+					end = mid
+				}
+			}
 			inReach = inReach[:0]
-			for k += r[0]; k < r[1] && keys[k] <= hi; k++ {
+			for ; k < r[1] && keys[k] <= hi; k++ {
 				if cutBy[k] != int32(i) {
 					inReach = append(inReach, along[k])
 				}
@@ -343,7 +389,7 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 				return
 			}
 			own, ownKeys := along[cutRanges[i][0]:cutRanges[i][1]], keys[cutRanges[i][0]:cutRanges[i][1]]
-			touches = appendBeside(touches[:0], line, inReach...)
+			touches = appendBeside(touches[:0], line, reach[i], inReach...)
 			for _, pt := range touches {
 				if _, ok := nearestEnd(line, pt, eps); ok {
 					continue
@@ -364,25 +410,37 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 				}
 			}
 		}
-		for _, pair := range pairs {
-			beside(int(pair[0]), int(pair[1]))
+		begin := 0
+		for i, end := range pairEnds {
+			for _, j := range pairs[begin:end] {
+				beside(i, int(j))
+			}
+			begin = end
 		}
-	}
-	if extra != nil {
-		all := make([]geom.Point, 0, len(cuts)*2)
-		for i := range work {
-			from := len(all)
-			all = append(append(all, cuts[cutRanges[i][0]:cutRanges[i][1]]...), extra[i]...)
-			cutRanges[i] = [2]int{from, len(all)}
+		// From here on, each line's cuts are held sorted along it.
+		if extra == nil {
+			cuts = along
+		} else {
+			all := make([]geom.Point, 0, len(cuts)*2)
+			for i, line := range work {
+				from := len(all)
+				r := cutRanges[i]
+				if len(extra[i]) == 0 {
+					all = append(all, along[r[0]:r[1]]...)
+				} else {
+					all = append(append(all, cuts[r[0]:r[1]]...), extra[i]...)
+					sortAlong(line, all[from:])
+				}
+				cutRanges[i] = [2]int{from, len(all)}
+			}
+			cuts = all
 		}
-		cuts = all
 	}
 	// collectLines drops a cut point within the tolerance of the one it last kept, but the other line is still cut at
 	// the dropped one and would cross this line's pieces, so such cut points are merged, as endpoints are. None lies
 	// within the tolerance of the line's own endpoints, so walking them as collectLines does finds the same ones.
-	for i, line := range work {
+	for i := range work {
 		lineCuts := cuts[cutRanges[i][0]:cutRanges[i][1]]
-		sortAlong(line, lineCuts)
 		first := 0
 		for k := 1; k < len(lineCuts); k++ {
 			if !lineCuts[k].EqualWithin(lineCuts[first], eps) {
@@ -390,22 +448,25 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 				continue
 			}
 			if lineCuts[k] != lineCuts[first] {
-				for _, pt := range [2]geom.Point{lineCuts[first], lineCuts[k]} {
+				var pair [2]int
+				for x, pt := range [2]geom.Point{lineCuts[first], lineCuts[k]} {
 					// A plain crossing has no crossing of its own to move onto.
-					if _, ok := near[pt]; !ok {
-						near[pt] = nearCrossings{pinned: true}
+					known := len(vertices)
+					if pair[x] = vertex(pt); pair[x] == known {
+						vertices[known].pinned = true
 					}
 				}
-				merge(lineCuts[first], lineCuts[k])
+				merge(pair[0], pair[1])
 			}
 		}
 	}
 	ends := work
 	// turnCut marks the cut points that can be off their line's own crossings, and atEnd those found at another line's
-	// endpoint. found holds each cut point where it was found, before the moves.
-	var turnCut, atEnd []bool
+	// endpoint. Once any point has moved, found holds each cut point where it was found, before the moves, and shifted
+	// marks the lines with a point that has moved.
+	var turnCut, atEnd, shifted []bool
 	var found []geom.Point
-	if len(near) != 0 {
+	if len(vertices) != 0 {
 		// A group of merged vertices, even a lone one, moves onto the crossing near it when each vertex is an unpinned
 		// endpoint of a single line and that crossing is the only one near any of them. Each line ending there is
 		// shortened along itself, and each line cut there is cut at its own crossing, so no line turns. Any other group
@@ -414,55 +475,85 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 		// to end just short of, so the group moves where that leaves the fewest crossings and, of those, moves the
 		// turned lines least in total, so that a vertex several lines share stays put rather than turning them all to
 		// meet a single line.
-		degree := make(map[geom.Point]int, len(near))
-		// incident lists the lines that end or are cut at each vertex.
-		incident := make(map[geom.Point][]int, len(near))
+		// cutVertex holds the number of the vertex each cut point is at, or -1 for one at none. Only those at a vertex
+		// move before any are merged below.
+		cutVertex := make([]int32, len(cuts))
 		for i, line := range work {
-			for _, v := range [2]geom.Point{line.Start, line.End} {
-				if _, ok := near[v]; ok {
-					degree[v]++
-					incident[v] = append(incident[v], i)
+			for _, pt := range [2]geom.Point{line.Start, line.End} {
+				if v := verts.find(pt); v >= 0 {
+					vertices[v].degree++
+					vertices[v].incident = append(vertices[v].incident, i)
 				}
 			}
-			for _, pt := range cuts[cutRanges[i][0]:cutRanges[i][1]] {
-				if _, ok := near[pt]; ok && !slices.Contains(incident[pt], i) {
-					incident[pt] = append(incident[pt], i)
+			for k := cutRanges[i][0]; k < cutRanges[i][1]; k++ {
+				v := verts.find(cuts[k])
+				cutVertex[k] = int32(v)
+				if v >= 0 && !slices.Contains(vertices[v].incident, i) {
+					vertices[v].incident = append(vertices[v].incident, i)
 				}
 			}
 		}
-		// Every merged vertex is a key of near, so the groups cover them all.
-		groups := make(map[geom.Point][]geom.Point, len(near))
-		for v := range near {
-			root := vertex(v)
-			groups[root] = append(groups[root], v)
+		// shift marks lines as having a point that has moved.
+		shift := func(lines []int) {
+			if shifted == nil {
+				shifted = make([]bool, len(work))
+			}
+			for _, i := range lines {
+				shifted[i] = true
+			}
 		}
-		moved := make(map[geom.Point]geom.Point, len(near))
-		var pending []geom.Point
-		for root, members := range groups {
-			at := near[root].at
+		// byGroup lists the vertices by the group each was merged into, the one led by vertex r being
+		// byGroup[first[r]:first[r+1]].
+		first := make([]int32, len(vertices)+1)
+		for v := range vertices {
+			r := leader(v)
+			vertices[v].root = int32(r)
+			first[r]++
+		}
+		for r := 1; r < len(first); r++ {
+			first[r] += first[r-1]
+		}
+		byGroup := make([]int32, len(vertices))
+		for v := len(vertices) - 1; v >= 0; v-- {
+			r := vertices[v].root
+			first[r]--
+			byGroup[first[r]] = int32(v)
+		}
+		var pending []int32
+		for r := range vertices {
+			members := byGroup[first[r]:first[r+1]]
+			if len(members) == 0 {
+				continue
+			}
+			at := vertices[r].at
 			trim := len(at) == 1
 			for _, v := range members {
-				if c := near[v]; degree[v] != 1 || c.pinned || !slices.Equal(c.at, at) {
+				if c := &vertices[v]; c.degree != 1 || c.pinned || !slices.Equal(c.at, at) {
 					trim = false
 					break
 				}
 			}
 			switch {
 			case trim:
+				// A vertex already at the crossing, as where a line ends exactly on another, stays where it is.
 				for _, v := range members {
-					moved[v] = at[0]
+					if c := &vertices[v]; !identical(verts.pts[v], at[0]) {
+						c.moved, c.to = true, at[0]
+						shift(c.incident)
+					}
 				}
-			case len(members) > 1 || !near[root].pinned:
-				pending = append(pending, root)
+			case len(members) > 1 || !vertices[r].pinned:
+				pending = append(pending, int32(r))
 			}
 		}
 		// The other groups are settled one at a time, each judged with those settled before it in place. The order is
 		// fixed, as is how ties go, with the root winning any it is part of, so that every run gives the same result.
 		byPosition := func(a, b geom.Point) int { return cmp.Or(cmp.Compare(a.X, b.X), cmp.Compare(a.Y, b.Y)) }
-		slices.SortFunc(pending, byPosition)
+		vertexByPosition := func(a, b int32) int { return byPosition(verts.pts[a], verts.pts[b]) }
+		slices.SortFunc(pending, vertexByPosition)
 		resolve := func(pt geom.Point) geom.Point {
-			if to, ok := moved[pt]; ok {
-				return to
+			if v := verts.find(pt); v >= 0 && vertices[v].moved {
+				return vertices[v].to
 			}
 			return pt
 		}
@@ -479,6 +570,8 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 		var costs []float64
 		var entries []cutEntry
 		var fixedExtents, varyExtents []extent
+		var fixedCounts, varyCounts, others []int32
+		var repeats lineIndex
 		var open [3][]extent
 		// placedPoint is a point of the input as settle places it: where it ends up whatever the group does, unless it
 		// is a member, which moves with the group.
@@ -487,6 +580,8 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 			member bool
 		}
 		var placed []placedPoint
+		// alias maps each point merged once the groups are settled to the one it moved onto.
+		var alias map[geom.Point]geom.Point
 		// cutLines caches each line as the groups settled so far leave it, so that a line with many cut points is not
 		// cut anew for every group near it.
 		cutLines := make([]*cutLine, len(work))
@@ -500,8 +595,14 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 			c.end, _ = place(work[i].End)
 			r := cutRanges[i]
 			c.entries = make([]cutEntry, 0, r[1]-r[0])
-			for _, pt := range cuts[r[0]:r[1]] {
-				at, _ := place(pt)
+			c.pieces = make([]geom.Line, 0, r[1]-r[0]+1)
+			for k := r[0]; k < r[1]; k++ {
+				pt := cuts[k]
+				at := pt
+				// A cut point at no vertex stays where it is until points are merged below.
+				if cutVertex[k] >= 0 || len(alias) != 0 {
+					at, _ = place(pt)
+				}
 				c.entries = append(c.entries, cutEntry{pt: at, from: pt, key: distSqrd64(c.start, at)})
 			}
 			// Sorting them from the order of the cuts, as collectLines does, breaks ties the same way.
@@ -511,10 +612,11 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 			return c
 		}
 		// settle returns which of candidates, root among them, the group of points members moves onto. turned lists the
-		// lines that end or are cut at any member, weight gives how many lines end or are cut at a member, and place
-		// gives where a point of the input that is not a member ends up, and whether it is a member. The caller moves
-		// the members onto the result, and settle brings what cutLines holds of the turned lines in line with that.
-		settle := func(root geom.Point, members, candidates []geom.Point, turned []int, weight func(geom.Point) int,
+		// lines that end or are cut at any member, weights holds how many lines end or are cut at each member, and
+		// place gives where a point of the input that is not a member ends up, and whether it is a member. The caller
+		// moves the members onto the result, and settle brings what cutLines holds of the turned lines in line with
+		// that.
+		settle := func(root geom.Point, members, candidates []geom.Point, turned, weights []int,
 			place func(pt geom.Point) (geom.Point, bool),
 		) geom.Point {
 			// pieces appends to dst the pieces a line is emitted as when the group moves onto to, pts holding its
@@ -541,6 +643,33 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 			n, m := len(turned), len(candidates)
 			mine, spans, outer = mine[:0], append(spans[:0], 0), outer[:0]
 			hits, ranges = hits[:0], append(ranges[:0], 0)
+			// adopt moves the members onto to, which it returns, bringing the turned lines in line with that: where one
+			// is cut at members it is cut there instead, and one ending at a member is made anew when next needed.
+			adopt := func(to geom.Point) geom.Point {
+				for t, i := range turned {
+					rest := hits[ranges[t]:ranges[t+1]]
+					if len(rest) == 0 {
+						cutLines[i] = nil
+						continue
+					}
+					c := cutLines[i]
+					entries = entries[:0]
+					kept := c.entries[:0]
+					for x, e := range c.entries {
+						if len(rest) != 0 && rest[0] == x {
+							rest = rest[1:]
+							e.pt, e.key = to, distSqrd64(c.start, to)
+							entries = append(entries, e)
+						} else {
+							kept = append(kept, e)
+						}
+					}
+					at := firstFrom(kept, distSqrd64(c.start, to))
+					c.entries = slices.Insert(kept, at, entries...)
+					c.walk(eps)
+				}
+				return to
+			}
 			for _, i := range turned {
 				c := current(i, place)
 				hit = hit[:0]
@@ -549,13 +678,19 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 				if !startMember && !endMember {
 					for _, v := range members {
 						key := distSqrd64(c.start, v)
-						x, _ := slices.BinarySearchFunc(c.entries, key, byKey)
-						for ; x < len(c.entries) && c.entries[x].key == key; x++ {
+						for x := firstFrom(c.entries, key); x < len(c.entries) && c.entries[x].key == key; x++ {
 							if _, member := place(c.entries[x].from); member && c.entries[x].pt == v {
 								hit = append(hit, x)
 							}
 						}
 					}
+				}
+				slices.Sort(hit)
+				hits = append(hits, hit...)
+				ranges = append(ranges, len(hits))
+				// A lone candidate is where the group moves, whatever crossings that leaves.
+				if m == 1 {
+					continue
 				}
 				if len(hit) == 0 {
 					placed = append(placed[:0], placedPoint{pt: start, member: startMember},
@@ -569,19 +704,15 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 						spans = append(spans, len(mine))
 					}
 					outer = append(outer, [2]int{0, len(c.pieces)})
-					ranges = append(ranges, len(hits))
 					continue
 				}
-				slices.Sort(hit)
-				hits = append(hits, hit...)
-				ranges = append(ranges, len(hits))
 				// windows[k] holds how many pieces lie before where the line varies when the group moves onto
 				// candidates[k], how many lie before where it goes on as before, and where in fresh the pieces between
 				// lie.
 				fresh, windows = fresh[:0], windows[:0]
 				first, last := len(c.pieces), 0
 				for _, to := range candidates {
-					at, _ := slices.BinarySearchFunc(c.entries, distSqrd64(c.start, to), byKey)
+					at := firstFrom(c.entries, distSqrd64(c.start, to))
 					from, until := min(hit[0], at), max(hit[len(hit)-1], at)
 					before := 0
 					if from != 0 {
@@ -621,6 +752,9 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 					spans = append(spans, len(mine))
 				}
 				outer = append(outer, [2]int{first, last})
+			}
+			if m == 1 {
+				return adopt(candidates[0])
 			}
 			piecesOf := func(k, t int) []geom.Line { return mine[spans[t*m+k]:spans[t*m+k+1]] }
 			// Most pieces are the same for every candidate, as are the crossings among them, which cannot tell the
@@ -697,33 +831,31 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 				}
 				// The room to spare stops at -MaxFloat32, as Line.Bounds' padding does, since an edge at -Inf would
 				// leave the opposite one NaN.
-				reach := area.Inset(geom.NewUniformInsets(-2 * eps))
-				if reach.X < -math.MaxFloat32 {
-					reach.X = -math.MaxFloat32
-					reach.Width = area.Right() + 2*eps - reach.X
+				room := area.Inset(geom.NewUniformInsets(-2 * eps))
+				if room.X < -math.MaxFloat32 {
+					room.X = -math.MaxFloat32
+					room.Width = area.Right() + 2*eps - room.X
 				}
-				if reach.Y < -math.MaxFloat32 {
-					reach.Y = -math.MaxFloat32
-					reach.Height = area.Bottom() + 2*eps - reach.Y
+				if room.Y < -math.MaxFloat32 {
+					room.Y = -math.MaxFloat32
+					room.Height = area.Bottom() + 2*eps - room.Y
 				}
-				meets := lineMatcher(func(other geom.Line) bool {
-					return segmentMeetsRect(other.Start, other.End, reach) && !slices.Contains(turned, byIndex[other])
-				})
-				others := qt.FindMatchedIntersects(meets, reach)
-				for _, other := range unindexed {
-					if meets(other) {
-						others = append(others, other)
+				others = append(finder.appendMeeting(others[:0], room), unindexed...)
+				for _, at := range others {
+					other := work[at]
+					if segmentMeetsRect(other.Start, other.End, room) && !slices.Contains(turned, int(at)) {
+						c := current(int(at), place)
+						from, to := c.within(lo, hi)
+						near(c.pieces[from:to])
 					}
 				}
-				for _, other := range others {
-					c := current(byIndex[other], place)
-					from, to := c.within(lo, hi)
-					near(c.pieces[from:to])
-				}
 			}
+			// Lines merged through the same points have pieces alike, each of which is checked once and counted as
+			// often as it occurs.
+			against, fixedCounts = distinct(against, fixedCounts, &repeats)
 			fixedExtents = fixedExtents[:0]
 			for x, piece := range against {
-				fixedExtents = append(fixedExtents, extentOf(piece, x))
+				fixedExtents = append(fixedExtents, extentOf(piece, x, fixedCounts[x]))
 			}
 			slices.SortFunc(fixedExtents, byLeft)
 			// crossings returns how many crossings the pieces that vary are left with when the group moves onto
@@ -734,8 +866,9 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 				for t := range n {
 					vary = append(vary, varying(k, t)...)
 				}
+				vary, varyCounts = distinct(vary, varyCounts, &repeats)
 				for x, piece := range vary {
-					varyExtents = append(varyExtents, extentOf(piece, x))
+					varyExtents = append(varyExtents, extentOf(piece, x, varyCounts[x]))
 				}
 				slices.SortFunc(varyExtents, byLeft)
 				return countCrossings(vary, against, varyExtents, fixedExtents, candidates[k], limit, &open)
@@ -746,9 +879,9 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 			costs, order = costs[:0], order[:0]
 			for k, to := range candidates {
 				var cost float64
-				for _, v := range members {
+				for x, v := range members {
 					dist := math.Hypot(float64(v.X)-float64(to.X), float64(v.Y)-float64(to.Y))
-					cost += float64(weight(v)) * dist
+					cost += float64(weights[x]) * dist
 				}
 				costs, order = append(costs, cost), append(order, k)
 			}
@@ -771,47 +904,26 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 					best, fewest = k, count
 				}
 			}
-			// The members move onto the result, which the turned lines are brought in line with: where one is cut at
-			// members it is cut there instead, and one ending at a member is made anew when next needed.
-			to := candidates[best]
-			for t, i := range turned {
-				rest := hits[ranges[t]:ranges[t+1]]
-				if len(rest) == 0 {
-					cutLines[i] = nil
-					continue
-				}
-				c := cutLines[i]
-				entries = entries[:0]
-				kept := c.entries[:0]
-				for x, e := range c.entries {
-					if len(rest) != 0 && rest[0] == x {
-						rest = rest[1:]
-						e.pt, e.key = to, distSqrd64(c.start, to)
-						entries = append(entries, e)
-					} else {
-						kept = append(kept, e)
-					}
-				}
-				at, _ := slices.BinarySearchFunc(kept, distSqrd64(c.start, to), byKey)
-				c.entries = slices.Insert(kept, at, entries...)
-				c.walk(eps)
-			}
-			return to
+			return adopt(candidates[best])
 		}
-		for _, root := range pending {
-			members := groups[root]
-			slices.SortFunc(members, byPosition)
-			var turned []int
-			for _, v := range members {
-				for _, i := range incident[v] {
+		var members, candidates []geom.Point
+		var turned, weights []int
+		for _, r := range pending {
+			group := byGroup[first[r]:first[r+1]]
+			slices.SortFunc(group, vertexByPosition)
+			members, turned, weights = members[:0], turned[:0], weights[:0]
+			for _, v := range group {
+				members = append(members, verts.pts[v])
+				weights = append(weights, len(vertices[v].incident))
+				for _, i := range vertices[v].incident {
 					if !slices.Contains(turned, i) {
 						turned = append(turned, i)
 					}
 				}
 			}
-			candidates := slices.Clone(members)
-			for _, v := range members {
-				if c := near[v]; !c.pinned {
+			candidates = append(candidates[:0], members...)
+			for _, v := range group {
+				if c := &vertices[v]; !c.pinned {
 					for _, pt := range c.at {
 						if !slices.Contains(candidates, pt) {
 							candidates = append(candidates, pt)
@@ -819,11 +931,21 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 					}
 				}
 			}
-			to := settle(root, members, candidates, turned, func(v geom.Point) int { return len(incident[v]) },
-				func(pt geom.Point) (geom.Point, bool) { return resolve(pt), among(members, pt) })
-			for _, v := range members {
-				if v != to {
-					moved[v] = to
+			to := settle(verts.pts[r], members, candidates, turned, weights, func(pt geom.Point) (geom.Point, bool) {
+				v := verts.find(pt)
+				if v < 0 {
+					return pt, false
+				}
+				c := &vertices[v]
+				if c.moved {
+					pt = c.to
+				}
+				return pt, c.root == r
+			})
+			for x, v := range group {
+				if c := &vertices[v]; members[x] != to {
+					c.moved, c.to = true, to
+					shift(c.incident)
 				}
 			}
 		}
@@ -831,9 +953,8 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 		// line. collectLines then drops it for that line, while the other lines that have it keep it, leaving them
 		// crossing its pieces. Such points are merged too, each cluster settled as the groups above are, but onto one
 		// of its own points, with the one the most lines have as the root. Merging can leave other points within the
-		// tolerance along some line, so this repeats until none are. alias maps each merged point to the one it moved
-		// onto.
-		alias := make(map[geom.Point]geom.Point)
+		// tolerance along some line, so this repeats until none are.
+		alias = make(map[geom.Point]geom.Point)
 		final := func(pt geom.Point) geom.Point {
 			pt = resolve(pt)
 			for {
@@ -844,107 +965,135 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 				pt = to
 			}
 		}
-		for {
-			// link joins the points to be merged into clusters, each led by its root.
-			link := make(map[geom.Point]geom.Point)
-			find := func(pt geom.Point) geom.Point {
-				for {
-					to, ok := link[pt]
-					if !ok {
-						return pt
-					}
-					pt = to
-				}
-			}
-			for i := range work {
-				line := geom.NewLine(final(work[i].Start), final(work[i].End))
-				cutPoints = cutPoints[:0]
-				for _, pt := range cuts[cutRanges[i][0]:cutRanges[i][1]] {
-					cutPoints = append(cutPoints, final(pt))
-				}
-				sortAlong(line, cutPoints)
-				start := line.Start
-				for _, pt := range append(cutPoints, line.End) {
-					if !pt.EqualWithin(start, eps) {
-						start = pt
-					} else if a, b := find(start), find(pt); a != b {
-						link[b] = a
+		// A line has points to merge only if one of them has moved since it was last walked, so only such lines are
+		// walked, which dirty marks.
+		if shifted != nil {
+			dirty := slices.Clone(shifted)
+			for {
+				// link joins the points to be merged into clusters, each led by its root.
+				link := make(map[geom.Point]geom.Point)
+				find := func(pt geom.Point) geom.Point {
+					for {
+						to, ok := link[pt]
+						if !ok {
+							return pt
+						}
+						pt = to
 					}
 				}
-			}
-			if len(link) == 0 {
-				break
-			}
-			clusters := make(map[geom.Point][]geom.Point)
-			for pt := range link {
-				root := find(pt)
-				if clusters[root] == nil {
-					clusters[root] = []geom.Point{root}
-				}
-				clusters[root] = append(clusters[root], pt)
-			}
-			// holders lists the lines that end or are cut at each point being merged.
-			holders := make(map[geom.Point][]int)
-			hold := func(pt geom.Point, i int) {
-				if pt = final(pt); !slices.Contains(holders[pt], i) {
-					if _, ok := clusters[find(pt)]; ok {
-						holders[pt] = append(holders[pt], i)
+				for i := range work {
+					if !dirty[i] {
+						continue
 					}
-				}
-			}
-			for i, line := range work {
-				hold(line.Start, i)
-				hold(line.End, i)
-				for _, pt := range cuts[cutRanges[i][0]:cutRanges[i][1]] {
-					hold(pt, i)
-				}
-			}
-			for _, root := range slices.SortedFunc(maps.Keys(clusters), byPosition) {
-				members := clusters[root]
-				sorted := slices.SortedFunc(slices.Values(members), byPosition)
-				slices.SortFunc(members, func(a, b geom.Point) int {
-					return cmp.Or(cmp.Compare(len(holders[b]), len(holders[a])), byPosition(a, b))
-				})
-				var turned []int
-				for _, v := range members {
-					for _, i := range holders[v] {
-						if !slices.Contains(turned, i) {
-							turned = append(turned, i)
+					dirty[i] = false
+					line := geom.NewLine(final(work[i].Start), final(work[i].End))
+					cutPoints = cutPoints[:0]
+					for k := cutRanges[i][0]; k < cutRanges[i][1]; k++ {
+						pt := cuts[k]
+						if cutVertex[k] >= 0 || len(alias) != 0 {
+							pt = final(pt)
+						}
+						cutPoints = append(cutPoints, pt)
+					}
+					sortAlong(line, cutPoints)
+					start := line.Start
+					for _, pt := range append(cutPoints, line.End) {
+						if !pt.EqualWithin(start, eps) {
+							start = pt
+						} else if a, b := find(start), find(pt); a != b {
+							link[b] = a
 						}
 					}
 				}
-				to := settle(members[0], members, members, turned, func(v geom.Point) int { return len(holders[v]) },
-					func(pt geom.Point) (geom.Point, bool) {
+				if len(link) == 0 {
+					break
+				}
+				clusters := make(map[geom.Point][]geom.Point)
+				for pt := range link {
+					root := find(pt)
+					if clusters[root] == nil {
+						clusters[root] = []geom.Point{root}
+					}
+					clusters[root] = append(clusters[root], pt)
+				}
+				// holders lists the lines that end or are cut at each point being merged.
+				holders := make(map[geom.Point][]int)
+				hold := func(pt geom.Point, i int) {
+					if pt = final(pt); !slices.Contains(holders[pt], i) {
+						if _, ok := clusters[find(pt)]; ok {
+							holders[pt] = append(holders[pt], i)
+						}
+					}
+				}
+				for i, line := range work {
+					hold(line.Start, i)
+					hold(line.End, i)
+					for _, pt := range cuts[cutRanges[i][0]:cutRanges[i][1]] {
+						hold(pt, i)
+					}
+				}
+				for _, root := range slices.SortedFunc(maps.Keys(clusters), byPosition) {
+					members = clusters[root]
+					sorted := slices.SortedFunc(slices.Values(members), byPosition)
+					slices.SortFunc(members, func(a, b geom.Point) int {
+						return cmp.Or(cmp.Compare(len(holders[b]), len(holders[a])), byPosition(a, b))
+					})
+					turned, weights = turned[:0], weights[:0]
+					for _, v := range members {
+						weights = append(weights, len(holders[v]))
+						for _, i := range holders[v] {
+							if !slices.Contains(turned, i) {
+								turned = append(turned, i)
+							}
+						}
+					}
+					to := settle(members[0], members, members, turned, weights, func(pt geom.Point) (geom.Point, bool) {
 						pt = final(pt)
 						return pt, among(sorted, pt)
 					})
-				for _, v := range members {
-					if v != to {
-						alias[v] = to
+					for _, v := range members {
+						if v != to {
+							alias[v] = to
+							shift(holders[v])
+							for _, i := range holders[v] {
+								dirty[i] = true
+							}
+						}
 					}
 				}
 			}
-		}
-		ends = slices.Clone(work)
-		for i := range ends {
-			ends[i] = geom.NewLine(final(ends[i].Start), final(ends[i].End))
 		}
 		// A cut point can be off its line's own crossings only if near holds it or it moves.
 		turnCut = make([]bool, len(cuts))
 		atEnd = make([]bool, len(cuts))
-		found = slices.Clone(cuts)
-		for i, pt := range cuts {
-			cuts[i] = final(pt)
-			_, ok := near[pt]
-			turnCut[i] = ok || cuts[i] != pt
-			atEnd[i] = degree[pt] != 0
+		if shifted != nil {
+			ends = slices.Clone(work)
+			found = slices.Clone(cuts)
+		}
+		for i, line := range work {
+			moves := len(shifted) != 0 && shifted[i]
+			if moves {
+				ends[i] = geom.NewLine(final(line.Start), final(line.End))
+			}
+			for k := cutRanges[i][0]; k < cutRanges[i][1]; k++ {
+				pt := cuts[k]
+				v := cutVertex[k]
+				if moves && (v >= 0 || len(alias) != 0) {
+					cuts[k] = final(pt)
+				}
+				turnCut[k] = v >= 0 || cuts[k] != pt
+				atEnd[k] = v >= 0 && vertices[v].degree != 0
+			}
 		}
 		// A line cut in place of a crossing is cut where the endpoint ends up, which leaves nothing to check when that
 		// is the crossing itself.
 		for i, list := range stoodIn {
 			kept := list[:0]
 			for _, s := range list {
-				if s.end = final(s.end); s.end != s.crossing {
+				if shifted != nil {
+					s.end = final(s.end)
+				}
+				if s.end != s.crossing {
 					kept = append(kept, s)
 				}
 			}
@@ -953,7 +1102,7 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 	}
 	// Second pass: emit the split lines. A line that overlaps nothing is split at its cut points, and each group of
 	// collinear overlapping lines is emitted as the spans between its merged cut points, each once.
-	revised := make([]geom.Line, 0, len(work)*2)
+	revised := make([]geom.Line, 0, len(work)+len(cuts))
 	// checked marks the pieces the moves can carry across or onto another: those ending where their line turns. An
 	// endpoint that moves, or a cut point found at another line's endpoint, turns its line unless it lies exactly on
 	// it, since even a slight turn can lay a piece along a line a float32 step away. Any other cut point is a crossing
@@ -990,7 +1139,7 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 		if ends[i].End != line.End {
 			turn(ends[i].End, 0)
 		}
-		rounding := min(noise, resolution(line))
+		rounding := min(noise, reach[i])
 		for k := cutRanges[i][0]; k < cutRanges[i][1]; k++ {
 			if turnCut[k] {
 				if atEnd[k] {
@@ -998,8 +1147,10 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 				} else {
 					turn(cuts[k], rounding)
 				}
-				if pt := found[k]; pt != cuts[k] && !off(pt) && off(cuts[k]) {
-					skipped = append(skipped, standIn{crossing: pt, end: cuts[k]})
+				if found != nil {
+					if pt := found[k]; pt != cuts[k] && !off(pt) && off(cuts[k]) {
+						skipped = append(skipped, standIn{crossing: pt, end: cuts[k]})
+					}
 				}
 			}
 		}
@@ -1036,12 +1187,20 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 			turns, skipped = turns[:0], skipped[:0]
 		}
 	}
+	// split emits the pieces of line i. Its cuts are still sorted along it unless one of its points has moved.
+	split := func(i int) {
+		from := len(revised)
+		turnsOf(i)
+		lineCuts := cuts[cutRanges[i][0]:cutRanges[i][1]]
+		if len(shifted) != 0 && shifted[i] {
+			sortAlong(ends[i], lineCuts)
+		}
+		revised = splitLine(ends[i], lineCuts, revised, nil, eps)
+		mark(from)
+	}
 	if !grouped {
-		for i, line := range ends {
-			from := len(revised)
-			turnsOf(i)
-			revised = collectLines(line, cuts[cutRanges[i][0]:cutRanges[i][1]], revised, nil, eps)
-			mark(from)
+		for i := range ends {
+			split(i)
 		}
 	} else {
 		groups := make(map[int][]int)
@@ -1049,14 +1208,11 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 			root := find(i)
 			groups[root] = append(groups[root], i)
 		}
-		for i, line := range ends {
+		for i := range ends {
 			members := groups[find(i)]
 			switch {
 			case len(members) == 1:
-				from := len(revised)
-				turnsOf(i)
-				revised = collectLines(line, cuts[cutRanges[i][0]:cutRanges[i][1]], revised, nil, eps)
-				mark(from)
+				split(i)
 			case members[0] == i:
 				from := len(revised)
 				for _, m := range members {
@@ -1071,7 +1227,7 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 	// can a third line crossing two that cross each other at points that round to the same one. Each piece is returned
 	// once.
 	revised, checked = unique(revised, checked)
-	if len(near) != 0 {
+	if len(vertices) != 0 {
 		revised = untangle(revised, checked, eps)
 	}
 	return slices.Clip(revised)
@@ -1086,9 +1242,17 @@ type cutEntry struct {
 	emitted  int
 }
 
-// byKey compares the key of e with key.
-func byKey(e cutEntry, key float64) int {
-	return cmp.Compare(e.key, key)
+// firstFrom returns the index of the first of entries, which are sorted by key, whose key is no less than key.
+func firstFrom(entries []cutEntry, key float64) int {
+	from, to := 0, len(entries)
+	for from < to {
+		if mid := int(uint(from+to) >> 1); entries[mid].key < key {
+			from = mid + 1
+		} else {
+			to = mid
+		}
+	}
+	return from
 }
 
 // cutLine is a line as the moves settled so far leave it: where it starts and ends, its cut points sorted along it, and
@@ -1156,28 +1320,29 @@ func (c *cutLine) at(emitted int) geom.Point {
 	return c.pieces[emitted-1].End
 }
 
-// lineMatcher adapts a function to quadtree.Matcher.
-type lineMatcher func(line geom.Line) bool
+// pieceMatcher adapts a function to quadtree.Matcher.
+type pieceMatcher func(p piece) bool
 
 // Matches implements quadtree.Matcher.
-func (f lineMatcher) Matches(line geom.Line) bool {
-	return f(line)
+func (f pieceMatcher) Matches(p piece) bool {
+	return f(p)
 }
 
-// extent holds the least and greatest coordinates of a piece, along with its index.
+// extent holds the least and greatest coordinates of a piece, along with its index and how many times it occurs.
 type extent struct {
 	minX, minY, maxX, maxY float32
-	at                     int
+	at, count              int32
 }
 
-// extentOf returns the extent of line, the piece at index at.
-func extentOf(line geom.Line, at int) extent {
+// extentOf returns the extent of line, the piece at index at, which occurs count times.
+func extentOf(line geom.Line, at int, count int32) extent {
 	return extent{
-		minX: min(line.Start.X, line.End.X),
-		minY: min(line.Start.Y, line.End.Y),
-		maxX: max(line.Start.X, line.End.X),
-		maxY: max(line.Start.Y, line.End.Y),
-		at:   at,
+		minX:  min(line.Start.X, line.End.X),
+		minY:  min(line.Start.Y, line.End.Y),
+		maxX:  max(line.Start.X, line.End.X),
+		maxY:  max(line.Start.Y, line.End.Y),
+		at:    int32(at),
+		count: count,
 	}
 }
 
@@ -1187,9 +1352,10 @@ func byLeft(a, b extent) int {
 }
 
 // countCrossings returns how many crossings the moving pieces have with each other and with the fixed pieces, counting
-// no further than limit. movingExtents and fixedExtents hold their extents, sorted by least x. Only pieces whose
-// extents overlap can cross, which a sweep along x finds. Pieces sharing an endpoint do not cross either, so the moving
-// pieces that end at hub, as most do, are not checked against each other. open is scratch space.
+// each as many times as its pieces occur, and no further than limit. movingExtents and fixedExtents hold their extents,
+// sorted by least x. Only pieces whose extents overlap can cross, which a sweep along x finds. Pieces sharing an
+// endpoint do not cross either, so the moving pieces that end at hub, as most do, are not checked against each other.
+// open is scratch space.
 func countCrossings(moving, fixed []geom.Line, movingExtents, fixedExtents []extent, hub geom.Point, limit int,
 	open *[3][]extent,
 ) int {
@@ -1229,40 +1395,42 @@ func countCrossings(moving, fixed []geom.Line, movingExtents, fixedExtents []ext
 	return min(count, limit)
 }
 
-// meetOpen returns how many of the pieces whose extents open holds a crosses, e being its extent, along with what is
-// left of open once those ending short of e are dropped, as they end short of every piece starting after a too.
+// meetOpen returns how many of the pieces whose extents open holds a crosses, e being its extent, counting each as many
+// times as the two pieces occur, along with what is left of open once those ending short of e are dropped, as they end
+// short of every piece starting after a too. None of them starts after a.
 func meetOpen(a geom.Line, e extent, open []extent, pieces []geom.Line) (kept []extent, crossings int) {
-	kept = open[:0]
-	for _, o := range open {
+	n := 0
+	for i, o := range open {
 		if o.maxX < e.minX {
 			continue
 		}
-		kept = append(kept, o)
-		if b := pieces[o.at]; o.minY <= e.maxY && e.minY <= o.maxY && segmentsCross(a.Start, a.End, b.Start, b.End) {
-			crossings++
+		if n != i {
+			open[n] = o
+		}
+		n++
+		// The bounds of the two meet along x, as the piece is still open, so they meet if they do along y.
+		if o.minY <= e.maxY && e.minY <= o.maxY {
+			if b := pieces[o.at]; straddle(a.Start, a.End, b.Start, b.End) {
+				crossings += int(o.count) * int(e.count)
+			}
 		}
 	}
-	return kept, crossings
+	return open[:n], crossings
 }
 
 // unique removes the repeats of any line, in either direction, from lines, keeping the first, and returns the result,
 // along with checked, which is nil or holds a flag for each line, compacted in step. A line kept is flagged if any of
 // its repeats is.
 func unique(lines []geom.Line, checked []bool) (kept []geom.Line, keptChecked []bool) {
-	seen := make(map[geom.Line]int, len(lines))
+	seen := newLineIndex(len(lines))
 	kept = lines[:0]
 	for i, line := range lines {
-		at, ok := seen[line]
-		if !ok {
-			at, ok = seen[geom.NewLine(line.End, line.Start)]
-		}
-		if ok {
+		if at := seen.add(kept, line, true); at != len(kept) {
 			if checked != nil {
 				checked[at] = checked[at] || checked[i]
 			}
 			continue
 		}
-		seen[line] = len(kept)
 		if checked != nil {
 			checked[len(kept)] = checked[i]
 		}
@@ -1274,12 +1442,316 @@ func unique(lines []geom.Line, checked []bool) (kept []geom.Line, keptChecked []
 	return kept, checked
 }
 
-// piece is a line of BreakIntersections' result, as stored in a quadtree along with its bounds and its index in the
-// result.
+// lineFinder finds the lines whose padded bounds meet a rectangle, among those whose bounds are finite. A grid is laid
+// over them, and each cell lists the lines lying across it, bar those lying across too many cells, which are checked
+// one by one instead, as all are when there are only a few. Lines too unevenly spread for the grid to tell apart are
+// found with a quadtree.
+type lineFinder struct {
+	tree           *quadtree.QuadTree[piece]
+	gather         pieceMatcher // Adds each line the quadtree offers to found, and matches none.
+	bounds         []geom.Rect
+	indexed        []int32 // The lines to find, in order.
+	starts         []int32 // members[starts[c]:starts[c+1]] lists the lines lying across cell c.
+	members        []int32
+	large          []int32 // The lines lying across too many cells to list, in order.
+	seen           []int32 // The last search each line was checked in.
+	found          []int32 // Scratch space.
+	minX, minY     float64 // Where the grid starts.
+	perCol, perRow float64 // How many columns and rows lie in a unit.
+	cols, rows     int     // Zero when there is no grid.
+	search         int32
+}
+
+// newLineFinder returns a lineFinder for the lines with the given padded bounds, along with the lines it does not
+// index: those whose bounds are empty, or have a NaN or infinite edge.
+func newLineFinder(bounds []geom.Rect) (f *lineFinder, unindexed []int32) {
+	f = &lineFinder{bounds: bounds, indexed: make([]int32, 0, len(bounds))}
+	minX, minY := math.Inf(1), math.Inf(1)
+	maxX, maxY := math.Inf(-1), math.Inf(-1)
+	for i, r := range bounds {
+		if r.Empty() || !finite(r.Point) || !finite(r.BottomRight()) {
+			unindexed = append(unindexed, int32(i))
+			continue
+		}
+		f.indexed = append(f.indexed, int32(i))
+		minX, minY = min(minX, float64(r.X)), min(minY, float64(r.Y))
+		maxX, maxY = max(maxX, float64(r.Right())), max(maxY, float64(r.Bottom()))
+	}
+	n := len(f.indexed)
+	// A line is listed in no more than maxCells cells, and no fewer lines than that are worth a grid.
+	const maxCells = 16
+	if n <= maxCells {
+		return f, unindexed
+	}
+	// The grid has about a cell for each line, and is shaped like the area the lines span.
+	width, height := maxX-minX, maxY-minY
+	f.cols = 1
+	if wide := float64(n) * width / height; wide > 1 {
+		f.cols = int(min(math.Ceil(math.Sqrt(wide)), float64(n)))
+	}
+	f.rows = (n + f.cols - 1) / f.cols
+	f.minX, f.minY = minX, minY
+	f.perCol, f.perRow = float64(f.cols)/width, float64(f.rows)/height
+	f.starts = make([]int32, f.cols*f.rows+1)
+	f.seen = make([]int32, len(bounds))
+	listed := 0
+	for _, i := range f.indexed {
+		c0, c1, r0, r1 := f.span(bounds[i])
+		if (c1-c0+1)*(r1-r0+1) > maxCells {
+			f.large = append(f.large, i)
+			// Marked to be passed over when the cells are filled.
+			f.seen[i] = -1
+			continue
+		}
+		for y := r0; y <= r1; y++ {
+			for x := c0; x <= c1; x++ {
+				f.starts[y*f.cols+x]++
+			}
+		}
+		listed += (c1 - c0 + 1) * (r1 - r0 + 1)
+	}
+	// A search checks a line against every line listed in a cell they share, so the lines sharing cells are counted.
+	// When that comes to more than a quadtree would check, the lines are bunched into a few cells, such as when a few
+	// lie far from the rest, and a quadtree, which divides itself where the lines are, does better.
+	shared, total := 0, int32(0)
+	for c, count := range f.starts {
+		shared += int(count) * int(count)
+		total += count
+		f.starts[c] = total
+	}
+	if shared > 256*n {
+		f.tree = &quadtree.QuadTree[piece]{}
+		for _, i := range f.indexed {
+			f.tree.Insert(piece{bounds: bounds[i], index: i})
+		}
+		f.gather = func(p piece) bool {
+			f.found = append(f.found, p.index)
+			return false
+		}
+		f.cols, f.rows, f.indexed, f.starts, f.seen, f.large = 0, 0, nil, nil, nil, nil
+		return f, unindexed
+	}
+	// Each cell's start now holds where its list ends, and filling the lists from the last line back brings it to where
+	// the list starts.
+	f.members = make([]int32, listed)
+	for at := n - 1; at >= 0; at-- {
+		i := f.indexed[at]
+		if f.seen[i] != 0 {
+			continue
+		}
+		c0, c1, r0, r1 := f.span(bounds[i])
+		for y := r0; y <= r1; y++ {
+			for x := c0; x <= c1; x++ {
+				c := y*f.cols + x
+				f.starts[c]--
+				f.members[f.starts[c]] = i
+			}
+		}
+	}
+	return f, unindexed
+}
+
+// span returns the columns and rows of the cells r lies across, those at the edges standing for all that lies beyond
+// them.
+func (f *lineFinder) span(r geom.Rect) (c0, c1, r0, r1 int) {
+	return gridCell(float64(r.X), f.minX, f.perCol, f.cols), gridCell(float64(r.Right()), f.minX, f.perCol, f.cols),
+		gridCell(float64(r.Y), f.minY, f.perRow, f.rows), gridCell(float64(r.Bottom()), f.minY, f.perRow, f.rows)
+}
+
+// gridCell returns which of count cells, per of which lie in a unit from start on, v lies in: the first or last when it
+// lies outside them, and the first when it is NaN.
+func gridCell(v, start, per float64, count int) int {
+	at := (v - start) * per
+	switch {
+	case !(at > 0):
+		return 0
+	case at >= float64(count):
+		return count - 1
+	default:
+		return int(at)
+	}
+}
+
+// appendMeeting appends to dst the lines whose bounds meet rect, by index and in order, and returns the result.
+func (f *lineFinder) appendMeeting(dst []int32, rect geom.Rect) []int32 {
+	if f.tree != nil {
+		from := len(dst)
+		f.found = dst
+		f.tree.FindMatchedIntersects(f.gather, rect)
+		dst, f.found = f.found, nil
+		slices.Sort(dst[from:])
+		return dst
+	}
+	if f.cols != 0 {
+		c0, c1, r0, r1 := f.span(rect)
+		// The cells are only worth going through when that checks fewer lines than there are.
+		cells := (c1 - c0 + 1) * (r1 - r0 + 1)
+		if cells+cells*len(f.members)/len(f.starts)+len(f.large) < len(f.indexed) {
+			// Two rectangles that meet share the point at the greater of their left edges and of their top ones, and
+			// so the cell it lies in.
+			f.search++
+			listed := f.found[:0]
+			for y := r0; y <= r1; y++ {
+				for c := y*f.cols + c0; c <= y*f.cols+c1; c++ {
+					for _, i := range f.members[f.starts[c]:f.starts[c+1]] {
+						if f.seen[i] != f.search {
+							f.seen[i] = f.search
+							if f.bounds[i].Intersects(rect) {
+								listed = append(listed, i)
+							}
+						}
+					}
+				}
+			}
+			slices.Sort(listed)
+			f.found = listed
+			for _, i := range f.large {
+				if f.bounds[i].Intersects(rect) {
+					for len(listed) != 0 && listed[0] < i {
+						dst = append(dst, listed[0])
+						listed = listed[1:]
+					}
+					dst = append(dst, i)
+				}
+			}
+			return append(dst, listed...)
+		}
+	}
+	for _, i := range f.indexed {
+		if f.bounds[i].Intersects(rect) {
+			dst = append(dst, i)
+		}
+	}
+	return dst
+}
+
+// lineIndex finds the repeats among lines appended to a slice one at a time, holding each line by its index in that
+// slice. Lines differing only in the sign of a zero coordinate are the same line, as they are to ==.
+type lineIndex struct {
+	slots []int32 // Each holds one more than a line's index, or zero.
+}
+
+// newLineIndex returns a lineIndex with room for the given number of lines.
+func newLineIndex(lines int) lineIndex {
+	var x lineIndex
+	x.reset(lines)
+	return x
+}
+
+// reset empties x and makes room in it for the given number of lines.
+func (x *lineIndex) reset(lines int) {
+	if size := 1 << bits.Len(uint(2*lines+1)); size > cap(x.slots) {
+		x.slots = make([]int32, size)
+	} else {
+		x.slots = x.slots[:size]
+		clear(x.slots)
+	}
+}
+
+// distinct removes from pieces the repeats of any piece running the same way, keeping the first, and returns the result
+// along with how many times each piece kept occurred. counts and seen are scratch space.
+func distinct(pieces []geom.Line, counts []int32, seen *lineIndex) (kept []geom.Line, keptCounts []int32) {
+	seen.reset(len(pieces))
+	kept, counts = pieces[:0], counts[:0]
+	for _, piece := range pieces {
+		if at := seen.add(kept, piece, false); at != len(kept) {
+			counts[at]++
+			continue
+		}
+		kept = append(kept, piece)
+		counts = append(counts, 1)
+	}
+	return kept, counts
+}
+
+// add returns the index in lines of the line equal to line, or also to its reverse if either is set. If there is none,
+// it returns len(lines), which is where the caller is to append line.
+func (x lineIndex) add(lines []geom.Line, line geom.Line, either bool) int {
+	// The hash is the same for a line and its reverse.
+	hash := (pointHash(line.Start) + pointHash(line.End)) * 0x9e3779b97f4a7c15
+	mask := uint64(len(x.slots) - 1)
+	for at := (hash >> 32) & mask; ; at = (at + 1) & mask {
+		slot := x.slots[at]
+		if slot == 0 {
+			x.slots[at] = int32(len(lines) + 1)
+			return len(lines)
+		}
+		if other := lines[slot-1]; other == line || (either && other.Start == line.End && other.End == line.Start) {
+			return int(slot - 1)
+		}
+	}
+}
+
+// pointIndex numbers the points added to it from zero, in the order they are added. Points differing only in the sign
+// of a zero coordinate are one point, as they are to ==.
+type pointIndex struct {
+	slots []int32      // Each holds one more than a point's number, or zero.
+	pts   []geom.Point // The points, by number.
+}
+
+// find returns the number of pt, or -1 if it has not been added.
+func (x *pointIndex) find(pt geom.Point) int {
+	if len(x.pts) == 0 {
+		return -1
+	}
+	mask := uint64(len(x.slots) - 1)
+	for at := pointHash(pt) & mask; ; at = (at + 1) & mask {
+		slot := x.slots[at]
+		if slot == 0 {
+			return -1
+		}
+		if x.pts[slot-1] == pt {
+			return int(slot - 1)
+		}
+	}
+}
+
+// add returns the number of pt, adding it if it has not been.
+func (x *pointIndex) add(pt geom.Point) int {
+	// At least half the slots are kept empty.
+	if 2*len(x.pts) >= len(x.slots) {
+		slots := make([]int32, max(16, 2*len(x.slots)))
+		mask := uint64(len(slots) - 1)
+		for n, other := range x.pts {
+			at := pointHash(other) & mask
+			for slots[at] != 0 {
+				at = (at + 1) & mask
+			}
+			slots[at] = int32(n + 1)
+		}
+		x.slots = slots
+	}
+	mask := uint64(len(x.slots) - 1)
+	for at := pointHash(pt) & mask; ; at = (at + 1) & mask {
+		slot := x.slots[at]
+		if slot == 0 {
+			x.pts = append(x.pts, pt)
+			x.slots[at] = int32(len(x.pts))
+			return len(x.pts) - 1
+		}
+		if x.pts[slot-1] == pt {
+			return int(slot - 1)
+		}
+	}
+}
+
+// pointHash returns a hash of pt that is the same whatever the sign of a zero coordinate. Coordinates are often whole
+// numbers, whose bits differ only in a few places, so they are mixed thoroughly.
+func pointHash(pt geom.Point) uint64 {
+	// Adding zero turns a negative zero into a positive one.
+	h := uint64(math.Float32bits(pt.X+0))<<32 | uint64(math.Float32bits(pt.Y+0))
+	h ^= h >> 33
+	h *= 0xff51afd7ed558ccd
+	h ^= h >> 33
+	h *= 0xc4ceb9fe1a85ec53
+	return h ^ h>>33
+}
+
+// piece stands for a line BreakIntersections works on or returns in a quadtree: its padded bounds and its index among
+// those lines.
 type piece struct {
-	geom.Line
 	bounds geom.Rect
-	index  int
+	index  int32
 }
 
 // Bounds implements quadtree.Node.
@@ -1315,6 +1787,13 @@ func untangle(lines []geom.Line, checked []bool, eps float32) []geom.Line {
 	var inA, inB []geom.Point
 	var qt *quadtree.QuadTree[piece]
 	var unindexed []piece
+	// found holds the pieces whose padded bounds meet those of the piece at hand, by index. gather adds each piece the
+	// quadtree offers to it, and matches none.
+	var found []int32
+	gather := pieceMatcher(func(p piece) bool {
+		found = append(found, p.index)
+		return false
+	})
 	if len(lines) > quadtree.DefaultQuadTreeThreshold {
 		// Indexing every piece costs more than all the rest when few are checked and none of them meets another, which
 		// is common, so that is ruled out first.
@@ -1323,7 +1802,7 @@ func untangle(lines []geom.Line, checked []bool, eps float32) []geom.Line {
 		}
 		qt = &quadtree.QuadTree[piece]{}
 		for i, line := range lines {
-			if p := (piece{Line: line, bounds: line.Bounds(), index: i}); !qt.Insert(p) {
+			if p := (piece{bounds: line.Bounds(), index: int32(i)}); !qt.Insert(p) {
 				unindexed = append(unindexed, p)
 			}
 		}
@@ -1500,8 +1979,13 @@ func untangle(lines []geom.Line, checked []bool, eps float32) []geom.Line {
 				}
 				continue
 			}
-			for _, other := range append(qt.FindIntersects(lines[cur].Bounds()), unindexed...) {
-				meet(other.index, other.Line)
+			found = found[:0]
+			qt.FindMatchedIntersects(gather, lines[cur].Bounds())
+			for _, j := range found {
+				meet(int(j), lines[j])
+			}
+			for _, other := range unindexed {
+				meet(int(other.index), lines[other.index])
 			}
 		}
 		// A last resort is taken only when neither piece changes otherwise in this round, which could resolve the
@@ -1536,7 +2020,7 @@ func untangle(lines []geom.Line, checked []bool, eps float32) []geom.Line {
 				dead[i] = true
 				delete(index, line)
 				if qt != nil {
-					qt.Remove(piece{Line: line, bounds: line.Bounds(), index: i})
+					qt.Remove(piece{bounds: line.Bounds(), index: int32(i)})
 				}
 			}
 		}
@@ -1561,7 +2045,7 @@ func untangle(lines []geom.Line, checked []bool, eps float32) []geom.Line {
 				}
 				j := len(lines)
 				index[replacement] = j
-				if p := (piece{Line: replacement, bounds: replacement.Bounds(), index: j}); qt != nil && !qt.Insert(p) {
+				if p := (piece{bounds: replacement.Bounds(), index: int32(j)}); qt != nil && !qt.Insert(p) {
 					unindexed = append(unindexed, p)
 				}
 				lines = append(lines, replacement)
@@ -1590,8 +2074,8 @@ func untangle(lines []geom.Line, checked []bool, eps float32) []geom.Line {
 // with the endpoints of b lying beside a and those of a lying beside b. They overlap when two of their four endpoints
 // lie on the other piece, one of them inside it rather than at one of its endpoints. One alone only touches it.
 func overlaps(a, b geom.Line, inA, inB []geom.Point) (overlap bool, besideA, besideB []geom.Point) {
-	inA = appendBeside(inA[:0], a, b.Start, b.End)
-	inB = appendBeside(inB[:0], b, a.Start, a.End)
+	inA = appendBeside(inA[:0], a, resolution(a), b.Start, b.End)
+	inB = appendBeside(inB[:0], b, resolution(b), a.Start, a.End)
 	along := len(inA) + len(inB)
 	for _, pt := range [2]geom.Point{b.Start, b.End} {
 		if pt == a.Start || pt == a.End {
@@ -1717,6 +2201,11 @@ func nearestEnd(line geom.Line, pt geom.Point, eps float32) (geom.Point, bool) {
 	}
 }
 
+// identical reports whether a and b are the same point down to the signs of their zero coordinates, which == ignores.
+func identical(a, b geom.Point) bool {
+	return math.Float32bits(a.X) == math.Float32bits(b.X) && math.Float32bits(a.Y) == math.Float32bits(b.Y)
+}
+
 // chebyshev returns the larger of the differences between the two points' coordinates.
 func chebyshev(a, b geom.Point) float32 {
 	return max(xmath.Abs(a.X-b.X), xmath.Abs(a.Y-b.Y))
@@ -1749,6 +2238,12 @@ func segmentsCross(a1, a2, b1, b2 geom.Point) bool {
 		max(b1.Y, b2.Y) < min(a1.Y, a2.Y) {
 		return false
 	}
+	return straddle(a1, a2, b1, b2)
+}
+
+// straddle reports whether each of the segments from a1 to a2 and from b1 to b2 has one endpoint strictly on either
+// side of the other, which is whether they cross when their bounds meet.
+func straddle(a1, a2, b1, b2 geom.Point) bool {
 	// side returns the cross product (q-p)×(r-p), whose sign tells which side of the line through p and q the point r
 	// lies on. The explicit conversion around each product keeps the compiler from fusing it into the subtraction.
 	side := func(p, q, r geom.Point) float64 {
@@ -1776,19 +2271,13 @@ func segmentMeetsRect(a, b geom.Point, r geom.Rect) bool {
 	return below && above
 }
 
-// appendTouches appends to dst each endpoint of either line that lies beside the interior of the other and returns the
-// result.
-func appendTouches(dst []geom.Point, a, b geom.Line) []geom.Point {
-	return appendBeside(appendBeside(dst, a, b.Start, b.End), b, a.Start, a.End)
-}
-
-// appendBeside appends to dst each of pts that lies beside the interior of line, within the float32 resolution of the
-// line's largest coordinate, and returns the result. That resolution bounds how far cutting a line at a crossing
-// rounded to float32 shifts its pieces. Line.Bounds pads by more than it, so a point outside a line's bounds cannot lie
-// beside it. Whether a point falls short of an end is measured from that end: measured from the other, a point nearer
-// to it than float64 resolves beside the line's length, such as one a denormal step from it, would seem to lie on it.
-func appendBeside(dst []geom.Point, line geom.Line, pts ...geom.Point) []geom.Point {
-	reach := resolution(line)
+// appendBeside appends to dst each of pts that lies beside the interior of line, within reach of it, which is the
+// float32 resolution of the line's largest coordinate, and returns the result. That resolution bounds how far cutting a
+// line at a crossing rounded to float32 shifts its pieces. Line.Bounds pads by more than it, so a point outside a
+// line's bounds cannot lie beside it. Whether a point falls short of an end is measured from that end: measured from
+// the other, a point nearer to it than float64 resolves beside the line's length, such as one a denormal step from it,
+// would seem to lie on it.
+func appendBeside(dst []geom.Point, line geom.Line, reach float64, pts ...geom.Point) []geom.Point {
 	dx := float64(line.End.X) - float64(line.Start.X)
 	dy := float64(line.End.Y) - float64(line.Start.Y)
 	lenSqrd := dx*dx + dy*dy
@@ -1815,16 +2304,15 @@ func resolution(line geom.Line) float64 {
 
 // keysBeside returns the least and greatest squared distance from the start of other that a point can lie at, given
 // that it lies within off of the line through other and within reach of the line through line, widened against
-// rounding. The range is empty, its least greater than its greatest, when no point can.
-func keysBeside(line geom.Line, reach float64, other geom.Line, off float64) (lo, hi float64) {
+// rounding. length and oLength are the lengths of line and other. The range is empty, its least greater than its
+// greatest, when no point can.
+func keysBeside(line geom.Line, length, reach float64, other geom.Line, oLength, off float64) (lo, hi float64) {
 	dx := float64(line.End.X) - float64(line.Start.X)
 	dy := float64(line.End.Y) - float64(line.Start.Y)
 	ox := float64(other.End.X) - float64(other.Start.X)
 	oy := float64(other.End.Y) - float64(other.Start.Y)
 	ex := float64(other.Start.X) - float64(line.Start.X)
 	ey := float64(other.Start.Y) - float64(line.Start.Y)
-	length := math.Sqrt(dx*dx + dy*dy)
-	oLength := math.Sqrt(ox*ox + oy*oy)
 	// The point at distance s along the line through other lies |a+s*b| from the line through line, b being the sine of
 	// the angle between them, so a point no farther than off from it lies no nearer than that less off.
 	a := (ex*dy - ey*dx) / length
@@ -1938,6 +2426,12 @@ func appendGroupSpans(work []geom.Line, members []int, cuts []geom.Point, cutRan
 func collectLines(line geom.Line, intersections []geom.Point, lines []geom.Line, viewPort *geom.Rect, eps float32,
 ) []geom.Line {
 	sortAlong(line, intersections)
+	return splitLine(line, intersections, lines, viewPort, eps)
+}
+
+// splitLine does what collectLines does, given intersection points already sorted along line.
+func splitLine(line geom.Line, intersections []geom.Point, lines []geom.Line, viewPort *geom.Rect, eps float32,
+) []geom.Line {
 	start := line.Start
 	for _, end := range intersections {
 		// Lines meeting at one point yield it once per line, so skip any repeat of the current start.
@@ -2662,23 +3156,38 @@ func intersectLines(s1, e1, s2, e2 geom.Point) (geom.Point, bool) {
 // than a factor of 2^29 apart, are handled here with LineIntersection's own arithmetic, avoiding its allocation; the
 // rest are handed to it.
 func segmentIntersection(a1, a2, b1, b2 geom.Point) (pts [2]geom.Point, count int) {
+	pts, count, _ = intersectUnlessApart(a1, a2, b1, b2, math.Inf(1), math.Inf(1))
+	return pts, count
+}
+
+// intersectUnlessApart returns what segmentIntersection does, unless it finds the segments to be apart: every point of
+// B farther from the line through A than farA divided by A's length, or every point of A farther from the line through
+// B than farB divided by B's length. That is told from the cross products alone, short of the work of intersecting
+// them, and the distances must be ones rounding cannot matter to.
+func intersectUnlessApart(a1, a2, b1, b2 geom.Point, farA, farB float64) (pts [2]geom.Point, count int, apart bool) {
 	abdx := float64(a1.X) - float64(b1.X)
 	abdy := float64(a1.Y) - float64(b1.Y)
 	bdx := float64(b2.X) - float64(b1.X)
 	bdy := float64(b2.Y) - float64(b1.Y)
 	adx := float64(a2.X) - float64(a1.X)
 	ady := float64(a2.Y) - float64(a1.Y)
-	if (adx == 0 && ady == 0) || (bdx == 0 && bdy == 0) || !exactDiff(abdx, a1.X, b1.X) ||
-		!exactDiff(abdy, a1.Y, b1.Y) || !exactDiff(bdx, b2.X, b1.X) || !exactDiff(bdy, b2.Y, b1.Y) ||
-		!exactDiff(adx, a2.X, a1.X) || !exactDiff(ady, a2.Y, a1.Y) {
-		count = copy(pts[:], geom.LineIntersection(a1, a2, b1, b2))
-		return pts, count
-	}
 	// With exact differences, these are the values LineIntersection's cross products take. The explicit conversion
 	// around each product keeps the compiler from fusing it into the subtraction.
 	uat := float64(bdx*abdy) - float64(bdy*abdx)
 	ubt := float64(adx*abdy) - float64(ady*abdx)
 	ub := float64(bdy*adx) - float64(bdx*ady)
+	// The ends of B lie -ubt and ub-ubt from the line through A, times A's length, and those of A uat and uat-ub from
+	// the line through B, times B's length. A segment is apart from a line both its ends are that far to one side of.
+	if (ubt > farA && ubt-ub > farA) || (ubt < -farA && ubt-ub < -farA) || (uat > farB && uat-ub > farB) ||
+		(uat < -farB && uat-ub < -farB) {
+		return pts, 0, true
+	}
+	if (adx == 0 && ady == 0) || (bdx == 0 && bdy == 0) || !exactDiff(abdx, a1.X, b1.X) ||
+		!exactDiff(abdy, a1.Y, b1.Y) || !exactDiff(bdx, b2.X, b1.X) || !exactDiff(bdy, b2.Y, b1.Y) ||
+		!exactDiff(adx, a2.X, a1.X) || !exactDiff(ady, a2.Y, a1.Y) {
+		count = copy(pts[:], geom.LineIntersection(a1, a2, b1, b2))
+		return pts, count, false
+	}
 	if ub != 0 {
 		// Not parallel, so there is at most a single crossing.
 		a := uat / ub
@@ -2688,12 +3197,12 @@ func segmentIntersection(a1, a2, b1, b2 geom.Point) (pts [2]geom.Point, count in
 				count = 1
 			}
 		}
-		return pts, count
+		return pts, count, false
 	}
 	// Parallel. Either numerator being zero implies the other in exact arithmetic, but requiring both guards against a
 	// phantom overlap when rounding zeroes only one for parallel but offset segments.
 	if uat != 0 || ubt != 0 {
-		return pts, 0
+		return pts, 0, false
 	}
 	// The overlap is bounded by input points, so it is found by exactly comparing their coordinates along the axis in
 	// which A changes most, negated where needed so that they increase from a1 to a2.
@@ -2718,12 +3227,12 @@ func segmentIntersection(a1, a2, b1, b2 geom.Point) (pts [2]geom.Point, count in
 	}
 	switch {
 	case pStart > pEnd:
-		return [2]geom.Point{}, 0
+		return [2]geom.Point{}, 0, false
 	case pStart == pEnd:
 		pts[1] = geom.Point{}
-		return pts, 1
+		return pts, 1, false
 	default:
-		return pts, 2
+		return pts, 2, false
 	}
 }
 

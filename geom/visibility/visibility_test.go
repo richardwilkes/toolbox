@@ -1029,15 +1029,17 @@ func TestBreakIntersectionsResultsNeverIntersect(t *testing.T) {
 	// Random scenes checked against the documented postcondition itself: no two result lines intersect anywhere but at
 	// their endpoints, and no two overlap.
 	for _, gen := range []struct {
-		lines func(rng *rand.Rand) []geom.Line
-		name  string
-		seed  uint64
+		lines  func(rng *rand.Rand) []geom.Line
+		name   string
+		seed   uint64
+		scenes int
 	}{
 		// A small integer grid, dense enough in collinear overlaps and shared endpoints to exercise the overlap
 		// grouping hard.
 		{
-			name: "integer grid",
-			seed: 1,
+			name:   "integer grid",
+			seed:   1,
+			scenes: 2500,
 			lines: func(rng *rand.Rand) []geom.Line {
 				lines := make([]geom.Line, 2+rng.IntN(4))
 				for i := range lines {
@@ -1054,8 +1056,9 @@ func TestBreakIntersectionsResultsNeverIntersect(t *testing.T) {
 		// representable, so it cannot catch that. A few unconstrained lines are mixed in to exercise the
 		// single-crossing paths at the same time.
 		{
-			name: "non-integer points on y=x",
-			seed: 2,
+			name:   "non-integer points on y=x",
+			seed:   2,
+			scenes: 2500,
 			lines: func(rng *rand.Rand) []geom.Line {
 				lines := make([]geom.Line, 0, 6)
 				for range 2 + rng.IntN(3) {
@@ -1072,9 +1075,45 @@ func TestBreakIntersectionsResultsNeverIntersect(t *testing.T) {
 				return lines
 			},
 		},
+		// Enough lines to be worth indexing by where they lie, the long ones lying across too much to be indexed.
+		{
+			name:   "short lines among long ones",
+			seed:   3,
+			scenes: 100,
+			lines: func(rng *rand.Rand) []geom.Line {
+				lines := make([]geom.Line, 40+rng.IntN(40))
+				for i := range lines {
+					start := geom.NewPoint(float32(rng.IntN(31)), float32(rng.IntN(31)))
+					end := geom.NewPoint(start.X+float32(rng.IntN(5)-2), start.Y+float32(rng.IntN(5)-2))
+					if rng.IntN(8) == 0 {
+						end = geom.NewPoint(float32(rng.IntN(31)), float32(rng.IntN(31)))
+					}
+					lines[i] = geom.NewLine(start, end)
+				}
+				return lines
+			},
+		},
+		// A line far from the rest, which leaves them too bunched up to tell apart on an even grid.
+		{
+			name:   "cluster with a distant line",
+			seed:   4,
+			scenes: 4,
+			lines: func(rng *rand.Rand) []geom.Line {
+				lines := make([]geom.Line, 300, 301)
+				for i := range lines {
+					x := rng.IntN(40)
+					y := rng.IntN(40)
+					lines[i] = geom.NewLine(
+						geom.NewPoint(float32(x)/10, float32(y)/10),
+						geom.NewPoint(float32(x+rng.IntN(7)-3)/10, float32(y+rng.IntN(7)-3)/10),
+					)
+				}
+				return append(lines, geom.NewLine(geom.NewPoint(3000, 0), geom.NewPoint(3001, 2)))
+			},
+		},
 	} {
 		rng := rand.New(rand.NewPCG(gen.seed, 5150)) //nolint:gosec // Yes, it is ok to use a weak prng here
-		for scene := range 2500 {
+		for scene := range gen.scenes {
 			lines := gen.lines(rng)
 			result := visibility.BreakIntersections(lines)
 			for a := range result {
