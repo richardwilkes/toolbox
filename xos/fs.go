@@ -326,9 +326,11 @@ func Copy(src, dst string) error {
 // as its target, or on Windows, onto a stream of a file. A file is copied, keeping its holes as far as both file
 // systems can, under a temporary name beside the destination, or beside the file a destination symlink leads to, then
 // renamed over that, so a failed copy leaves the destination file as it was, and one that is already src is left
-// untouched. A new file or directory gets src's mode, masked, as the umask leaves it, while an existing one keeps its
-// mode, a file's as far as CreateSafeFileWithMode keeps it. Any missing parent directory of dst is created with 0o755,
-// masked, with owner rwx, as the umask leaves it, and for a file or symlink, removed again if the copy fails.
+// untouched. The rename of a copy over a file can't reach the disk before the copy's content, so a crash leaves that
+// file with its old content or all of its new, but a new file may be left empty or partial, as by cp. A new file or
+// directory gets src's mode, masked, as the umask leaves it, while an existing one keeps its mode, a file's as far as
+// CreateSafeFileWithMode keeps it. Any missing parent directory of dst is created with 0o755, masked, with owner rwx,
+// as the umask leaves it, and for a file or symlink, removed again if the copy fails.
 func CopyWithMask(src, dst string, mask fs.FileMode) error {
 	info, err := os.Lstat(src)
 	if err != nil {
@@ -474,11 +476,14 @@ func fileCopy(src, dst string, srcMode, mask fs.FileMode) (err error) {
 			}
 			modeErr = f.chmod(fi.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky) &^ 0o200)
 		}
-		if modeErr != nil {
+		if modeErr != nil || !kept {
+			// A new dst isn't synced, which takes far longer than copying a small file, as a crash has no old content
+			// of it to lose.
 			return modeErr
 		}
-		// Synced before the rename, as by Commit, so a crash right after it can't leave dst empty or partial.
-		return errs.Wrap(f.Sync())
+		// Written out before the rename, so a crash right after it can't leave dst with neither its old content nor all
+		// of its new.
+		return errs.Wrap(syncBeforeRename(f.File))
 	})
 }
 
