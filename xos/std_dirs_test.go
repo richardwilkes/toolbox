@@ -18,8 +18,6 @@ import (
 	"github.com/richardwilkes/toolbox/v2/xos"
 )
 
-// TestFontDirsMatchFontconfigOnLinux verifies that the per-user directories fontconfig searches precede the system
-// ones, with $XDG_DATA_HOME falling back to ~/.local/share when unset or relative.
 func TestFontDirsMatchFontconfigOnLinux(t *testing.T) {
 	if runtime.GOOS != xos.LinuxOS {
 		t.Skip("covers the Linux directory list")

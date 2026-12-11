@@ -57,9 +57,8 @@ func NewTaskQueue(config *TaskQueueConfig) *TaskQueue {
 	return q
 }
 
-// Submit queues a task to be run. Returns true if it was accepted, or false if the queue has already been shut down, in
-// which case the task is dropped. A nil task is accepted but ignored. Safe to call concurrently, including concurrently
-// with or after Shutdown.
+// Submit queues a task to be run, returning false and dropping it if the queue has been shut down. A nil task is
+// accepted but ignored. Safe to call concurrently, including with or after Shutdown.
 func (q *TaskQueue) Submit(task func()) bool {
 	q.lock.RLock()
 	defer q.lock.RUnlock()

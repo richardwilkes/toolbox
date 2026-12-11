@@ -16,7 +16,8 @@ import (
 	"github.com/richardwilkes/toolbox/v2/xmath"
 )
 
-// LineBoundsEpsilon is the amount by which to expand the bounds of a line to account for floating-point imprecision.
+// LineBoundsEpsilon is the minimum amount by which to expand the bounds of a line to account for floating-point
+// imprecision.
 var LineBoundsEpsilon float32 = 0.0001
 
 // Line holds the start and end points of a line.
@@ -38,8 +39,7 @@ func (l Line) Intersects(other Line) bool {
 	return len(l.Intersection(other)) > 0
 }
 
-// Intersection determines the intersection of this line with the other line. A return of no points indicates no
-// intersection. One point indicates intersection at a single point. Two points indicates an overlapping line segment.
+// Intersection returns the intersection of this line with the other line, as LineIntersection() does.
 func (l Line) Intersection(other Line) []Point {
 	return LineIntersection(l.Start, l.End, other.Start, other.End)
 }
@@ -57,15 +57,15 @@ func (l Line) DistanceToPointSquared(pt Point) float32 {
 }
 
 // lineBoundsEpsilonRatio scales the bounds expansion with the magnitude of the line's coordinates. A fixed expansion
-// is rounded away entirely once it drops below half a float32 ULP of the coordinate it is added to (LineBoundsEpsilon
-// vanishes at magnitudes of 2048 and up), which would leave an axis-aligned line with a degenerate zero-thickness
-// bounds that intersects nothing, not even itself. The ratio is 8.4 to 16.8 float32 ULPs of that magnitude.
+// below half a float32 ULP of a coordinate rounds away (LineBoundsEpsilon does at magnitudes of 2048 and up), leaving
+// an axis-aligned line with zero-thickness bounds that intersect nothing, not even themselves. The ratio is 8.4 to 16.8
+// float32 ULPs of that magnitude.
 const lineBoundsEpsilonRatio = 1e-6
 
-// Bounds returns the bounding rectangle of this Line, expanded on each side to compensate for floating-point
-// imprecision. The expansion is LineBoundsEpsilon or lineBoundsEpsilonRatio times the largest coordinate magnitude,
-// whichever is greater, so that it survives float32 rounding at every scale. An edge the expansion would take below
-// -MaxFloat32 is held there instead, since at -Inf it would leave the opposite edge NaN.
+// Bounds returns the bounding rectangle of this Line, expanded on each side by the greater of LineBoundsEpsilon and
+// lineBoundsEpsilonRatio times the largest coordinate magnitude, so that the expansion survives float32 rounding at
+// every scale. An edge the expansion would take below -MaxFloat32 is held there, since -Inf would make the opposite
+// edge NaN.
 func (l Line) Bounds() Rect {
 	minX := min(l.Start.X, l.End.X)
 	minY := min(l.Start.Y, l.End.Y)
@@ -84,8 +84,8 @@ func (l Line) Bounds() Rect {
 	return r
 }
 
-// LineIntersection determines the intersection of two lines, if any. A return of no points indicates no intersection.
-// One point indicates intersection at a single point. Two points indicates an overlapping line segment.
+// LineIntersection returns the intersection of the segments a1-a2 and b1-b2: no points if they do not meet, one point
+// if they meet at a single point, or the two ends of their overlap if they overlap.
 func LineIntersection(a1, a2, b1, b2 Point) []Point {
 	aIsPt := a1.X == a2.X && a1.Y == a2.Y
 	bIsPt := b1.X == b2.X && b1.Y == b2.Y
@@ -103,9 +103,9 @@ func LineIntersection(a1, a2, b1, b2 Point) []Point {
 			return []Point{b1}
 		}
 	default:
-		// crossProduct keeps the exact-zero tests below reliable for exactly parallel and collinear segments. The
-		// interpolation is done in float64 too, which keeps a crossing within a float32 rounding of the true crossing
-		// when one segment is far longer than the other.
+		// crossProduct keeps the exact-zero tests below reliable for exactly parallel and collinear segments.
+		// Interpolating in float64 too keeps a crossing within a float32 rounding of the true one when one segment is
+		// far longer than the other.
 		uat := crossProduct(b1, b2, b1, a1)
 		adx := float64(a2.X) - float64(a1.X)
 		ady := float64(a2.Y) - float64(a1.Y)
@@ -126,9 +126,8 @@ func LineIntersection(a1, a2, b1, b2 Point) []Point {
 				}
 			}
 		} else if uat == 0 && ubt == 0 {
-			// Parallel, so check for overlap. Collinearity requires both cross-product numerators to be zero; in exact
-			// arithmetic either being zero implies the other, but requiring both guards against a phantom overlap when
-			// rounding zeroes only one of them for parallel-but-offset segments.
+			// Collinear, so check for overlap. In exact arithmetic either numerator being zero implies the other, but
+			// requiring both guards against a phantom overlap when rounding zeroes only one for offset segments.
 			//
 			// The overlap is bounded by input points, so it is found by exactly comparing their coordinates along the
 			// axis in which A changes most, negated where needed so that they increase from a1 to a2.
@@ -165,12 +164,11 @@ func LineIntersection(a1, a2, b1, b2 Point) []Point {
 }
 
 // crossProduct returns the cross product (p2-p1)×(q2-q1), which is 0 when the two vectors are exactly parallel. It is
-// computed in float64, where the explicit conversion around each product rounds it on its own rather than letting the
-// compiler fuse it into the subtraction, so equal exact products of exact differences round to equal values and
-// cancel; in float32, the fused multiply-subtract the compiler emits on arm64 returns the rounding error of the second
-// product instead. A float64 difference of float32 values can be inexact only when their magnitudes differ by more than
-// a factor of 2^29, and then the products may no longer cancel, so the result is instead computed exactly and rounded
-// once.
+// computed in float64 with an explicit conversion around each product, which keeps the compiler from fusing it into the
+// subtraction as it can on arm64, so equal exact products of exact differences round to equal values and cancel rather
+// than leaving one product's rounding error. A float64 difference of float32 values can be inexact only when their
+// magnitudes differ by more than a factor of 2^29, and then the products may not cancel, so the result is instead
+// computed exactly and rounded once.
 func crossProduct(p1, p2, q1, q2 Point) float64 {
 	px := float64(p2.X) - float64(p1.X)
 	py := float64(p2.Y) - float64(p1.Y)
@@ -207,10 +205,10 @@ func PointSegmentDistance(s1, s2, p Point) float32 {
 }
 
 // PointSegmentDistanceSquared returns the square of the distance from p to the nearest point on the segment from s1 to
-// s2, which is 0 if p lies on the segment. The math is done in float64: formulations that subtract two nearly equal
-// float32 squared magnitudes cancel catastrophically for a point near a long segment, silently reporting zero for true
-// distances up to roughly the segment length times 2.4e-4. A point that projects onto the interior is measured with the
-// cross product rather than against its rounded projection, so that a point on the segment yields exactly 0.
+// s2, which is 0 if p lies on the segment. The math is done in float64, since float32 formulations that subtract nearly
+// equal squared magnitudes cancel catastrophically to 0 for a point near a long segment. A point that projects onto the
+// interior is measured with the cross product rather than against its rounded projection, so that a point on the
+// segment yields exactly 0.
 func PointSegmentDistanceSquared(s1, s2, p Point) float32 {
 	vx := float64(s2.X) - float64(s1.X)
 	vy := float64(s2.Y) - float64(s1.Y)

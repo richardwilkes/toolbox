@@ -38,8 +38,8 @@ func LastN(s string, n int) string {
 	return s[i:]
 }
 
-// Truncate the string to count runes, keeping the start if keepFirst is true or the end if not. If anything is
-// trimmed, a … is added in its place.
+// Truncate the string to count runes, keeping the start if keepFirst is true or the end if not. If anything is trimmed,
+// a … is added in its place.
 func Truncate(s string, count int, keepFirst bool) string {
 	var result string
 	if keepFirst {

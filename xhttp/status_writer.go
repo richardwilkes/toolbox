@@ -46,9 +46,9 @@ func NewStatusWriter(w http.ResponseWriter, req *http.Request) *StatusWriter {
 	}
 }
 
-// Status returns the final status the response was sent with, or http.StatusOK if WriteHeader() has not set one. If
-// the connection is hijacked before a status is set, the handler sends any status itself, so for a request with an
-// Upgrade header, such as a WebSocket handshake, http.StatusSwitchingProtocols is assumed instead.
+// Status returns the final status sent, or http.StatusOK if none has been set. If the connection is hijacked before a
+// status is set, the handler sends any status itself, so http.StatusSwitchingProtocols is assumed for a request with an
+// Upgrade header, such as a WebSocket handshake.
 func (w *StatusWriter) Status() int {
 	return w.status
 }
@@ -58,10 +58,9 @@ func (w *StatusWriter) BytesWritten() int {
 	return w.bytes
 }
 
-// HeaderWritten returns true once a response header has been committed, either explicitly via WriteHeader() or
-// implicitly by the first Write() or Flush() that reaches the underlying writer, or once the connection has been
-// hijacked. After that, a further WriteHeader() would be ignored (and logged), so callers such as panic recovery can
-// use this to decide whether a status can still be set.
+// HeaderWritten reports whether the response header has been committed, by WriteHeader with a final status, a Write, a
+// Flush the underlying writer supports, or a hijack. After that, net/http ignores (and logs) a WriteHeader, so panic
+// recovery can use this to decide whether a status can still be set.
 func (w *StatusWriter) HeaderWritten() bool {
 	return w.wroteHeader
 }
@@ -134,8 +133,8 @@ func (w *StatusWriter) Push(target string, opts *http.PushOptions) error {
 	return http.ErrNotSupported
 }
 
-// Unwrap returns the wrapped http.ResponseWriter so that http.ResponseController can reach optional interfaces it does
-// not implement itself, such as deadline control (SetReadDeadline/SetWriteDeadline) and EnableFullDuplex.
+// Unwrap returns the wrapped http.ResponseWriter, so http.ResponseController can reach the methods StatusWriter lacks,
+// such as the deadline setters and EnableFullDuplex.
 func (w *StatusWriter) Unwrap() http.ResponseWriter {
 	return w.w
 }

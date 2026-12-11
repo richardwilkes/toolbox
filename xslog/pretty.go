@@ -192,8 +192,8 @@ func (h *PrettyHandler) writeMessage(buf []byte, msg string) []byte {
 	return buf
 }
 
-// appendEscaped appends s to buf, indenting the lines after the first and escaping other control characters and invalid
-// UTF-8, so that s can neither start a line of its own nor send control sequences to a terminal.
+// appendEscaped appends s to buf, indenting the lines after the first and escaping invalid UTF-8 and control characters
+// other than tab, so that s can neither start a line of its own nor send control sequences to a terminal.
 func appendEscaped(buf []byte, s string) []byte {
 	for i := 0; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])

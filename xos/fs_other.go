@@ -32,8 +32,8 @@ func isCrossDevice(err error) bool {
 }
 
 // absPath returns path made absolute without cleaning it, as the OS applies a ".." in it to wherever a symlink before
-// it leads, and for a relative path, the working directory it is joined to, symlink-free as the OS gives it, unlike the
-// $PWD os.Getwd may give, or as wdByParents finds it if it is longer than the OS gives, or else "".
+// it leads, and for a relative path, the working directory it is joined to, or else "". That is symlink-free, as
+// syscall.Getwd gives it, unlike the $PWD os.Getwd may give, or as wdByParents finds it if it is too long for Getwd.
 func absPath(path string) (abs, wd string, err error) {
 	if filepath.IsAbs(path) {
 		return path, "", nil
@@ -51,8 +51,8 @@ func absPath(path string) (abs, wd string, err error) {
 	return joinPath(wd, path), wd, nil
 }
 
-// wdByParents returns the working directory, symlink-free, found a name at a time, as the name of each directory in the
-// one its ".." leads to, so that no path to it need fit in PATH_MAX. Each directory above it must be readable.
+// wdByParents returns the working directory, symlink-free, found a name at a time by looking each directory up in its
+// parent, so that no path to it need fit in PATH_MAX. Each directory above it must be readable.
 func wdByParents() (string, error) {
 	var dot unix.Stat_t
 	if err := unix.Stat(".", &dot); err != nil {
@@ -96,7 +96,7 @@ func wdByParents() (string, error) {
 	return "/" + strings.Join(names, "/"), nil
 }
 
-// nameIn returns the name in the directory dir, as open, of the file want describes.
+// nameIn returns the name in the open directory dir of the file want describes.
 func nameIn(dir *os.File, want *unix.Stat_t) (string, error) {
 	for {
 		names, err := dir.Readdirnames(256)
@@ -126,10 +126,10 @@ func cutStream(string) (file, stream string, found bool) {
 	return "", "", false
 }
 
-// keepMetadata gives the temporary file what copyMetadata gives it of the file it is to replace, if that exists, first
-// giving it the mode 0o600, as it may have been created read-only for a missing file, and the OS lets an unprivileged
-// process give user extended attributes only to a file it may write, and keeps what describes that file in found, and
-// what aclGroup gives of it, for keepMode, which, of the rest of what describes it, gives the temporary file its mode.
+// keepMetadata gives the temporary file what copyMetadata copies from the file it is to replace, if that exists, and
+// keeps that file's fs.FileInfo in found, and what aclGroup gives of it, for keepMode. It first gives the temporary
+// file the mode 0o600, as it may have been created read-only for a missing file, and the OS lets an unprivileged
+// process give user extended attributes only to a file it may write.
 func (f *SafeFile) keepMetadata() error {
 	// Not through a symlink, as only the name is replaced, nor waiting for a writer, should it be a FIFO by now.
 	target, err := f.dir.OpenFile(f.target, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -157,15 +157,14 @@ func (f *SafeFile) keepMetadata() error {
 	return nil
 }
 
-// findTarget is keepMetadata, for a file to replace created since keepMetadata found none, which the temporary file is
-// then given what keepMetadata gives of it, as well as its mode.
+// findTarget is keepMetadata, for keepMode, should the file to replace have been created since keepMetadata found none.
 func (f *SafeFile) findTarget() error {
 	return errs.Wrap(f.keepMetadata())
 }
 
-// copyMetadata gives the file to the owner and group of the file from, as far as the OS lets it, and the extended
-// attributes and ACL that keepXattrs and keepACL give it, which keepXattrs limits as limitACL does, more so if to can't
-// be given from's group.
+// copyMetadata gives the file to the owner and group of the file from, as far as the OS lets it, and from's extended
+// attributes and ACL, as keepXattrs and keepACL give them, the former limited by limitACL, more so if to can't be given
+// from's group.
 func copyMetadata(from, to *os.File) error {
 	fi, err := from.Stat()
 	if err != nil {
@@ -260,16 +259,14 @@ func hasGroupOf(f *os.File, fi fs.FileInfo) (bool, error) {
 	return group, nil
 }
 
-// limitGroup returns mode, which the file f, given what copyMetadata gives it of the file fi, from os or a dirHandle,
-// describes, is to be given, with its group and other permission bits limited as follows. If f's group permission bits
-// are the mask of a POSIX ACL, they are kept, to restore the mask, and unless f has fi's group, its other permission
-// bits are limited to those of the ACL's entry for others, as keepXattrs limited that and the ACL's entry for f's group
-// instead. Otherwise, f's group permission bits, which are then all its group's, lack those that groupACL lacks, and
-// its other permission bits those that namedACL lacks, as the users and groups that the ACL's named entries name are
-// then others to f, but for its group's members, groupACL and namedACL being what aclGroup gives of fi's file, and
-// unless f has fi's group, they and its other permission bits lack those either lacks, so that neither the group f has
-// instead, as the OS didn't let keepOwner give it fi's, nor fi's group, whose members are others to f, gains access to
-// f that mode denies it.
+// limitGroup returns mode, which f is to be given after what copyMetadata copies to it from the file fi describes, with
+// its group and other permission bits limited. If f's group bits are the mask of a POSIX ACL, they are kept, to restore
+// the mask, and unless f has fi's group, its other bits are limited to the ACL's entry for others, as keepXattrs
+// limited that entry and the one for f's group instead. Otherwise f's group bits, then all its group's, lose those
+// groupACL lacks, and its other bits those namedACL lacks, as the ACL's named users and groups, but for members of f's
+// group, are then others to f, groupACL and namedACL being what aclGroup gives of fi's file. Unless f has fi's group,
+// its group and other bits also each lose those the other lacks, so that neither the group f has instead, as keepOwner
+// couldn't give it fi's, nor fi's group, whose members are then others to f, gains access that mode denies it.
 func limitGroup(f *os.File, fi fs.FileInfo, groupACL, namedACL, mode fs.FileMode) (fs.FileMode, error) {
 	group, err := hasGroupOf(f, fi)
 	if err != nil {
@@ -314,9 +311,9 @@ func openDir(path string) (dirHandle, error) {
 
 // openTarget opens the directory holding the file that opening filename to write to it, creating the file if need be,
 // leads to, and returns the file's name in it: filename's last name or, if that is a symlink, its target's, and so on.
-// Unlike walkPath, it leaves the directories in each path for the OS to follow, from the directory holding the symlink
-// for a relative target, rather than making the path absolute and replacing each symlink in it with its target, any of
-// which can make it too long for the OS.
+// Unlike walkPath, it leaves the directories in each path for the OS to resolve, from the symlink's directory for a
+// relative target, rather than making the path absolute with each symlink replaced by its target, which can make it too
+// long for the OS.
 func openTarget(filename string) (dir dirHandle, name string, err error) {
 	// The OS counts the symlinks it follows in those directories toward its limit for the whole of filename, so only it
 	// can tell whether that is exceeded.
@@ -359,9 +356,9 @@ func openTarget(filename string) (dir dirHandle, name string, err error) {
 	}
 }
 
-// nextData returns where the first range of the file f at or after off and before size that holds data, as SEEK_DATA
-// and SEEK_HOLE find it, starts and ends, or size for both if there is none, or off and size if they can't tell, as for
-// a file that can't seek. f's offset, which must be off, is left there.
+// nextData returns the start and end of the first range of f at or after off and before size that holds data, as
+// SEEK_DATA and SEEK_HOLE find it, size for both if there is none, or off and size if they can't tell, as for a file
+// that can't seek. f's offset, which must be off, is left there.
 func nextData(f *os.File, off, size int64) (start, end int64, err error) {
 	if start, err = f.Seek(off, unix.SEEK_DATA); err == nil {
 		end, err = f.Seek(start, unix.SEEK_HOLE)

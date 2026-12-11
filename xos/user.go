@@ -17,7 +17,7 @@ import (
 )
 
 // CurrentUserName returns the current user's display name, falling back to the account name, then to the USER
-// environment variable, or on Windows, which doesn't set that, USERNAME.
+// environment variable (USERNAME on Windows).
 func CurrentUserName() string {
 	if u, err := user.Current(); err == nil {
 		return cmp.Or(u.Name, u.Username)

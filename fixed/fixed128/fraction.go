@@ -85,6 +85,7 @@ func (f Fraction[T]) StringWithSign() string {
 	return s + "/" + n.Denominator.String()
 }
 
+// String implements fmt.Stringer.
 func (f Fraction[T]) String() string {
 	n := f
 	n.Normalize()

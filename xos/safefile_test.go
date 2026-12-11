@@ -114,8 +114,8 @@ func TestWriteSafeFile_WriterError(t *testing.T) {
 	c.Equal(0, len(entries), "nothing may be left behind")
 }
 
-// TestSafeFileCloseKeepsOthersData verifies that Close doesn't remove the file it created for a stream of it once
-// another writer has put data in that file, in its default stream or another, and leaves it read-only if it is.
+// TestSafeFileCloseKeepsOthersData verifies that Close keeps, with its mode, a file it created for a stream once
+// another writer has put data in any of its streams.
 func TestSafeFileCloseKeepsOthersData(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("only Windows has streams of a file")
@@ -147,8 +147,6 @@ func TestSafeFileCloseKeepsOthersData(t *testing.T) {
 	}
 }
 
-// TestSafeFilePreservesExistingMode verifies that committing a SafeFile over an existing file preserves that file's
-// permission bits rather than leaving them at the 0600 the temporary file is created with to keep the data private.
 func TestSafeFilePreservesExistingMode(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX permission bits are not meaningful on Windows")
@@ -205,8 +203,6 @@ func TestWriteSafeFileWithModeSetsNewFileMode(t *testing.T) {
 	}
 }
 
-// TestCreateSafeFileErrorNamesFile verifies that a failure to create the temporary file is reported for the file asked
-// for, as os.WriteFile reports it, rather than for the temporary file's random name.
 func TestCreateSafeFileErrorNamesFile(t *testing.T) {
 	c := check.New(t)
 	dir := filepath.Join(c.TempDir(), "locked")
@@ -247,8 +243,7 @@ func TestSafeFileCommitFailure(t *testing.T) {
 }
 
 // TestWriteSafeFileResolvesPathAsOSDoes verifies that WriteSafeFile writes the file os.WriteFile would, failing where
-// it fails, and leaves any symlinks on the way in place. Each expectation is also checked against os.WriteFile in an
-// identical layout, so it holds for the OS the test runs on rather than for an assumption about it.
+// it fails, and leaves symlinks in place. Each case also runs os.WriteFile, so it is checked against the OS itself.
 func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 	writers := []struct {
 		write func(path string) error
@@ -293,7 +288,7 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 		windows  string // If not "", want on Windows, such as where it removes ".." from a symlink's target lexically.
 		// POSIX only: directories, created if missing, to leave writable and searchable, but not readable.
 		dropBoxes []string
-		posix     bool // Windows removes ".." elements lexically, and xos follows every link in a path itself there.
+		posix     bool // POSIX only: Windows removes ".." elements lexically, and xos follows every link itself there.
 		winFail   bool // Windows fails a link target that leads above the volume root.
 		relative  bool // Whether rawLinks have SYMLINK_FLAG_RELATIVE set.
 		share     bool // rawLinks use "{share-dir}", so the case fails if the admin share can't be reached.
@@ -695,8 +690,7 @@ func TestWriteSafeFileResolvesPathAsOSDoes(t *testing.T) {
 	}
 }
 
-// linkChain returns n links, dir+"l1" to the first target and each later one, dir+"l2" to dir+"l<n>", to prefix
-// followed by the name of the one before it.
+// linkChain returns n links: dir+"l1" to first, and each later dir+"l<i>" to prefix+"l<i-1>".
 func linkChain(n int, dir, first, prefix string) map[string]string {
 	links := map[string]string{dir + "l1": first}
 	for i := 2; i <= n; i++ {
@@ -705,8 +699,8 @@ func linkChain(n int, dir, first, prefix string) map[string]string {
 	return links
 }
 
-// maxSymlinks returns the length of the longest chain of relative symlinks in a test directory that the OS follows,
-// which is less than the number of links it follows in a path by those it counts in the test directory's own path.
+// maxSymlinks returns the length of the longest chain of relative symlinks in a test directory that the OS follows: its
+// limit less any symlinks in the test directory's own path, which it counts too.
 func maxSymlinks(t *testing.T) int {
 	t.Helper()
 	dir := t.TempDir()

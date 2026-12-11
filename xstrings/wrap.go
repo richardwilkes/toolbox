@@ -15,9 +15,8 @@ import (
 	"github.com/richardwilkes/toolbox/v2/xunicode"
 )
 
-// Wrap text to maxColumns, prefixing each line with prefix. Words are never broken, so a word longer than the
-// available width extends past maxColumns. Columns are measured with xunicode.RuneWidth, so CJK ideographs and most
-// emoji take two columns and nonspacing marks take none.
+// Wrap text to maxColumns, as measured by xunicode.RuneWidth, prefixing each line with prefix. Words are never broken,
+// so a word longer than the available width extends past maxColumns.
 func Wrap(prefix, text string, maxColumns int) string {
 	var buffer strings.Builder
 	prefixLen := columns(prefix)

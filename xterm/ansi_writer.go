@@ -28,10 +28,8 @@ var (
 	_ io.ByteWriter   = &AnsiWriter{}
 )
 
-// ansiSequenceMatcher matches ANSI CSI escape sequences (ESC [ followed by parameter bytes, intermediate bytes, and a
-// final byte in the range '@' to '~'), OSC escape sequences (ESC ] followed by a string terminated by BEL or ESC \),
-// and DCS, SOS, PM and APC escape sequences (ESC P, X, ^ or _ followed by a string terminated by ESC \) so their
-// zero-width bytes aren't counted when measuring visible text width.
+// ansiSequenceMatcher matches the ANSI escape sequences that occupy no columns: CSI, OSC (terminated by BEL or ESC \),
+// and DCS, SOS, PM and APC (terminated by ESC \).
 var ansiSequenceMatcher = regexp.MustCompile(
 	`\033\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\033\][^\a\033]*(?:\a|\033\\)|\033[PX^_][^\033]*\033\\`,
 )
@@ -511,8 +509,7 @@ func (a *AnsiWriter) WrapText(prefix, text string) {
 		for j, token := range words(line[start:]) {
 			length := visibleWidth(token, tabSize)
 			if j != 0 {
-				// A zero-width word with no room left for its space joins the line without it, rather than starting a
-				// new one.
+				// A zero-width word with no room left for its space joins the line without it.
 				switch {
 				case 1+length <= remaining:
 					a.writeByte(' ')
@@ -562,8 +559,8 @@ func words(line string) []string {
 	return result
 }
 
-// visibleWidth returns the number of terminal columns 's' occupies when written from column 0, ignoring the ANSI
-// escape sequences ansiSequenceMatcher matches and advancing tabs to the next multiple of 'tabSize'.
+// visibleWidth returns the number of terminal columns 's' occupies when written from column 0, ignoring the ANSI escape
+// sequences ansiSequenceMatcher matches and advancing tabs to the next multiple of 'tabSize'.
 func visibleWidth(s string, tabSize int) int {
 	var n int
 	for _, r := range ansiSequenceMatcher.ReplaceAllString(s, "") {

@@ -33,10 +33,9 @@ func polygonArea(pts []geom.Point) float64 {
 	return math.Abs(area) / 2
 }
 
-// checkPolygon asserts the vertex count and enclosed area of a polygon, and that no two consecutive vertices,
-// including the wrap-around pair, sit within the comparison tolerance of each other. The area tolerance scales with
-// the expected area and the vertex separation tolerance with the polygon's extent, so both checks stay meaningful at
-// every scene scale instead of being fixed in world units.
+// checkPolygon asserts the vertex count and enclosed area of a polygon, and that no two consecutive vertices, including
+// the wrap-around pair, sit within the comparison tolerance of each other. The area tolerance scales with the expected
+// area and the vertex separation tolerance with the polygon's extent, so both checks hold at every scene scale.
 func checkPolygon(c check.Checker, polygon []geom.Point, wantVertices int, wantArea float64, name string) {
 	c.Equal(wantVertices, len(polygon), "%s: %v", name, polygon)
 	if len(polygon) == 0 {
@@ -53,10 +52,9 @@ func checkPolygon(c check.Checker, polygon []geom.Point, wantVertices int, wantA
 		maxPt.X = max(maxPt.X, pt.X)
 		maxPt.Y = max(maxPt.Y, pt.Y)
 	}
-	// PolygonFrom promises consecutive vertices distinct to within its comparison tolerance, which it derives from the
+	// The sweep keeps consecutive vertices more than its comparison tolerance apart, deriving that tolerance from the
 	// scene's dimensions as max(minDim*1e-4, maxDim*1e-6, 1e-6). The polygon's span never exceeds the scene's, so the
-	// same formula applied to the span is a conservative lower bound on that tolerance, and asserting separation
-	// beyond it verifies the promised property rather than only its noise-floor term.
+	// same formula applied to the span gives a lower bound on that tolerance.
 	spanX := maxPt.X - minPt.X
 	spanY := maxPt.Y - minPt.Y
 	eps := max(min(spanX, spanY)*1e-4, max(spanX, spanY)*1e-6, 1e-6)
@@ -256,8 +254,8 @@ func TestBreakIntersections(t *testing.T) {
 				geom.NewLine(geom.NewPoint(0, 0), geom.NewPoint(1.7014115e38, 0)),
 			},
 		},
-		// Padding the first line's bounds takes their left edge past the float32 range, to -Inf, which used to make
-		// their right edge NaN, so that the first line found no line to cut it and came back whole.
+		// Padding the first line's bounds takes their left edge past the float32 range, which must not make their right
+		// edge NaN and leave the first line uncut.
 		{
 			"line with bounds padded past the float32 range",
 			[]geom.Line{
@@ -274,8 +272,7 @@ func TestBreakIntersections(t *testing.T) {
 		// The fourth line ends within the tolerance of the first line's crossing with the third, and the two points are
 		// merged. Moving them onto the fourth line's end would carry the third line across the second, so they move
 		// onto the crossing instead. The lines they could carry another across are searched for around them with room
-		// to spare, which reached past -MaxFloat32 to -Inf and so found nothing: the third line used to be carried
-		// across the second, and then routed through the second line's end.
+		// to spare, which must not reach past -MaxFloat32 to -Inf and so find nothing.
 		{
 			"lines searched for around merged points at the edge of the float32 range",
 			[]geom.Line{
@@ -295,7 +292,7 @@ func TestBreakIntersections(t *testing.T) {
 				geom.NewLine(geom.NewPoint(-3.4018254e38, 2.0030068e35), geom.NewPoint(-3.399825e38, 2.9997123e35)),
 			},
 		},
-		// The input spans more than the float32 range, which used to make the tolerance infinite and drop every line.
+		// The input spans more than the float32 range, which must not make the tolerance infinite and drop every line.
 		{
 			"input wider than the float32 range",
 			[]geom.Line{
@@ -309,8 +306,8 @@ func TestBreakIntersections(t *testing.T) {
 				geom.NewLine(geom.NewPoint(0, 0), geom.NewPoint(2e38, 0)),
 			},
 		},
-		// The squared distances from the horizontal line's start to its cut points overflow a float32, which used to
-		// leave the cuts in arbitrary order and the line split into overlapping pieces.
+		// The squared distances from the horizontal line's start to its cut points overflow a float32, so sorting the
+		// cuts by them in float32 would split the line into overlapping pieces.
 		{
 			"cuts too far apart to square in a float32",
 			[]geom.Line{
@@ -329,7 +326,7 @@ func TestBreakIntersections(t *testing.T) {
 			},
 		},
 		// Each of the first two lines overshoots the other by less than the tolerance of 0.01, so their crossing is
-		// within the tolerance of an endpoint of both. Neither used to be cut, leaving them crossing.
+		// within the tolerance of an endpoint of both, and both endpoints move onto it.
 		{
 			"lines overshooting each other by less than the tolerance",
 			[]geom.Line{
@@ -346,8 +343,7 @@ func TestBreakIntersections(t *testing.T) {
 			},
 		},
 		// As above, but each crossing line shares the endpoint near the crossings with another wall of its room, so
-		// those endpoints are merged instead, which has to move them for every wall that has them. The shared
-		// endpoints used to stay put, leaving both pairs of walls crossing.
+		// those endpoints are merged instead, which has to move them for every wall that has them.
 		{
 			"rooms overlapping at a corner by less than the tolerance",
 			[]geom.Line{
@@ -373,8 +369,7 @@ func TestBreakIntersections(t *testing.T) {
 		},
 		// The first line crosses the second within the tolerance of 0.01 of both its own start and the corner the
 		// second and third lines share, so the start and the corner are merged. The start moves onto the corner, which
-		// turns one line rather than two. The merge used to go by the order the lines came in, which here moved the
-		// corner.
+		// turns one line rather than two.
 		{
 			"endpoint merging with a corner that two lines share",
 			[]geom.Line{
@@ -395,7 +390,7 @@ func TestBreakIntersections(t *testing.T) {
 		// As above, with the second line's end merging with the corner the first and third lines share, but moving
 		// that end onto the corner would swing the second line across the fourth, which starts just above it. Both
 		// move onto the second line's crossing with the third instead, which shortens those two lines without turning
-		// them, and turns only the first. The end used to move, leaving the second line crossing the fourth.
+		// them, and turns only the first.
 		{
 			"endpoint merging with a corner it cannot move onto without crossing another line",
 			[]geom.Line{
@@ -416,8 +411,7 @@ func TestBreakIntersections(t *testing.T) {
 			},
 		},
 		// The diagonal crosses both walls within the tolerance of 0.006 of their shared corner, and is cut at the
-		// corner itself so that it passes through it. Neither wall used to be cut, leaving the diagonal crossing one of
-		// them.
+		// corner itself so that it passes through it.
 		{
 			"line passing within the tolerance of a corner",
 			[]geom.Line{
@@ -434,8 +428,7 @@ func TestBreakIntersections(t *testing.T) {
 		},
 		// The middle line of the polyline lies within the tolerance of 0.004 of the wall along its whole length, and
 		// the lines either side of it cross the wall within the tolerance of the endpoints they share with it. The wall
-		// is cut at both, which carves a copy of the middle line out of it, and that piece is returned only once. The
-		// shared endpoints used to stay put, leaving the wall's cut points in the interiors of the lines crossing it.
+		// is cut at both, which carves a copy of the middle line out of it, and that piece is returned only once.
 		{
 			"polyline hugging a wall within the tolerance",
 			[]geom.Line{
@@ -453,9 +446,7 @@ func TestBreakIntersections(t *testing.T) {
 			},
 		},
 		// The diagonal crosses the two walls within the tolerance of 0.01 of each other, so both crossings merge into
-		// one cut point, at which both walls are cut too. The diagonal used to be cut at its first crossing only, while
-		// the second wall was still cut at its own crossing, which left the diagonal crossing the second wall's upper
-		// piece.
+		// one cut point, at which both walls are cut too.
 		{
 			"line crossing two walls within the tolerance of each other",
 			[]geom.Line{
@@ -473,7 +464,7 @@ func TestBreakIntersections(t *testing.T) {
 			},
 		},
 		// As above, with two lines crossing two walls 0.004 apart, so both walls are cut at the same two merged points
-		// and the piece between them is carved out of each. It used to be returned twice.
+		// and the piece between them, carved out of each, is returned once.
 		{
 			"lines crossing two walls within the tolerance of each other",
 			[]geom.Line{
@@ -494,9 +485,9 @@ func TestBreakIntersections(t *testing.T) {
 				geom.NewLine(geom.NewPoint(70, 50), geom.NewPoint(100, 50.004)),
 			},
 		},
-		// The diagonal crosses the third line within the tolerance of 0.01 of the corner it shares with the second.
+		// The diagonal crosses the third line within the tolerance of 0.008 of the corner it shares with the second.
 		// Cutting the diagonal at the corner would swing it across the fourth line, which ends just short of it near
-		// (30,70), so the corner moves onto the crossing instead. The diagonal used to be cut at the corner.
+		// (30,70), so the corner moves onto the crossing instead.
 		{
 			"corner moving onto a crossing near it rather than turning the line across another",
 			[]geom.Line{
@@ -515,8 +506,7 @@ func TestBreakIntersections(t *testing.T) {
 		},
 		// The third line starts beside the crossing of the first two and crosses the second within the tolerance of
 		// 0.007 of its start, so its start moves onto that crossing. That leaves it within the tolerance of the
-		// crossing of the first two, at which all three lines are cut, so the two points are merged. The third line
-		// used to keep its moved start and drop its cut there, which left it crossing the first.
+		// crossing of the first two, at which all three lines are cut, so the two points are merged.
 		{
 			"endpoint moved within the tolerance of a crossing on its own line",
 			[]geom.Line{
@@ -534,9 +524,8 @@ func TestBreakIntersections(t *testing.T) {
 		},
 		// The second line starts beside the first's end, and the third crosses both near there. The first's end moves
 		// onto its crossing with the third, and the second's start onto its own, within the tolerance of 0.008 of the
-		// first, so the third line is cut at both, and the two cut points are merged. The fourth line is there to
-		// widen the input, and with it the tolerance. The third line used to be cut at the first's end alone, which
-		// left the second line crossing it and the first.
+		// first, so the third line is cut at both, and the two cut points are merged. The fourth line is there to widen
+		// the input, and with it the tolerance.
 		{
 			"endpoint moved within the tolerance of another line's cut point",
 			[]geom.Line{
@@ -557,9 +546,8 @@ func TestBreakIntersections(t *testing.T) {
 		},
 		// The first three lines end within the tolerance of 0.005 of each other, and the first and third cross farther
 		// than that from their ends, so both are cut there. The three ends merge onto the second line's end, which
-		// leaves the first and third lines' ends within the tolerance of that cut point, which they used to end at
-		// instead, leaving the first line crossing the second. The fourth line is there to widen the input, and with it
-		// the tolerance.
+		// leaves the first and third lines' ends within the tolerance of that cut point, so the cut point merges onto
+		// them as well. The fourth line is there to widen the input, and with it the tolerance.
 		{
 			"endpoint moved within the tolerance of a cut point before it on its own line",
 			[]geom.Line{
@@ -577,8 +565,8 @@ func TestBreakIntersections(t *testing.T) {
 		},
 		// The second line starts between the first and third, which run within the tolerance of 0.004 of each other,
 		// and crosses the third and fourth within the tolerance of its start. Its start moves onto its crossing with
-		// the third, which shortens it without turning the third. It used to stay put, with the third and fourth lines
-		// cut there, which swung the third across the first's start.
+		// the third, which shortens it without turning the third. Leaving it in place, with the third and fourth lines
+		// cut there, would swing the third across the first's start.
 		{
 			"endpoint with crossings near it at several points moving onto one of them",
 			[]geom.Line{
@@ -599,8 +587,7 @@ func TestBreakIntersections(t *testing.T) {
 		// The first three lines run within the tolerance of 0.008 of each other, and the fourth crosses the first and
 		// third within the tolerance of their ends and its own start, so those three endpoints are merged, onto the
 		// first's end. That moves the third line's end across the start of the second, which meets no other line, and
-		// so does not move, so the merged endpoints move on onto it. The third line used to be left crossing the
-		// second.
+		// so does not move, so the merged endpoints move on onto it.
 		{
 			"endpoints merged across the start of a line that meets no other",
 			[]geom.Line{
@@ -617,8 +604,8 @@ func TestBreakIntersections(t *testing.T) {
 			},
 		},
 		// The first line ends 5e-7 short of the third, so no crossing reveals that they meet. The third is cut where
-		// the second crosses it, at a point rounded to float32, which turned its piece across the first line's end,
-		// leaving them crossing. The third line is cut at that end too, so its pieces pass through it.
+		// the second crosses it, at a point rounded to float32, which turns its piece across the first line's end, so
+		// the third line is cut at that end too.
 		{
 			"line ending on another to within rounding",
 			[]geom.Line{
@@ -639,7 +626,7 @@ func TestBreakIntersections(t *testing.T) {
 		},
 		// The second and third lines share an endpoint and run within float32 rounding of each other where the first
 		// crosses them, at points 0.16 apart, so each crossing lies beside the line it is not on, which is cut there
-		// too. Neither used to be, which left three pairs of pieces crossing.
+		// too.
 		{
 			"lines crossing beside a third to within rounding",
 			[]geom.Line{
@@ -658,7 +645,7 @@ func TestBreakIntersections(t *testing.T) {
 		},
 		// The first two lines cross each other at a shallow angle, and the third crosses both at points that round to
 		// the same one, 0.04 from where the first two cross, so both are cut at the same two points. The piece between
-		// them used to be returned twice.
+		// them is returned once.
 		{
 			"lines cut at the same two points",
 			[]geom.Line{
@@ -679,9 +666,9 @@ func TestBreakIntersections(t *testing.T) {
 		// The first and fourth lines meet no other, and their starts lie within the tolerance of 0.007 of each other.
 		// Merging the endpoints near the crossings of the others carries the third line's end onto the fourth line's
 		// start, which swings the third line across the first, and the only way to resolve that within the tolerance is
-		// to merge the starts of the first and fourth. That used to be ruled out, since it changes lines that meet no
-		// other, which left the crossing. The first line's start moves onto the fourth's, which makes the first line a
-		// copy of a piece of the fifth, returned once.
+		// to merge the starts of the first and fourth, a last resort since it changes lines that meet no other. The
+		// first line's start moves onto the fourth's, which makes the first line a copy of a piece of the fifth,
+		// returned once.
 		{
 			"line that meets no other changed to resolve a crossing nothing else can",
 			[]geom.Line{
@@ -706,8 +693,8 @@ func TestBreakIntersections(t *testing.T) {
 		// The second line ends 0.0012 short of the first, near where the first crosses the third. Its end is merged
 		// with the fifth line's start, within the tolerance of 0.009 of it on each axis but beyond the first line, and
 		// every point they could move onto leaves a crossing. The first line's piece is cut at the fifth line's start,
-		// which lies 0.0076 from it on each axis, though 0.0107 from it as the crow flies, and the crossing used to be
-		// left. The fourth and sixth lines are there to widen the input, and with it the tolerance.
+		// which lies 0.0076 from it on each axis, though 0.0107 from it as the crow flies. The fourth and sixth lines
+		// are there to widen the input, and with it the tolerance.
 		{
 			"endpoint merged across a line farther from it than the tolerance as the crow flies",
 			[]geom.Line{
@@ -731,9 +718,9 @@ func TestBreakIntersections(t *testing.T) {
 			},
 		},
 		// The first line crosses the third 0.0043 from its end on each axis, within the tolerance of 0.005, so the
-		// third is cut at that end instead. The second line crosses the third between the two, which used to leave the
-		// crossing in the third's piece beyond, crossing the first line. The first line is cut where the second crosses
-		// the third. The fourth line is there to widen the input, and with it the tolerance.
+		// third is cut at that end instead. The second line crosses the third between the two, leaving the crossing in
+		// the third's piece beyond, so the first line is cut where the second crosses the third. The fourth line is
+		// there to widen the input, and with it the tolerance.
 		{
 			"crossing beyond a cut between it and the endpoint cut in its place",
 			[]geom.Line{
@@ -755,7 +742,7 @@ func TestBreakIntersections(t *testing.T) {
 		// The second line crosses the first and fourth within the tolerance of 0.0036 of each other, and those
 		// crossings are merged, along with the others near them, onto the crossing of the third and fourth lines, which
 		// lies off the second. The second line's crossing with the third lies between where it crossed the fourth and
-		// the merged point, so that crossing was left in a piece of the second that does not end at the merged point,
+		// the merged point, in a piece of the second that does not end at the merged point, which must not be left
 		// crossing the fourth line. The fifth line widens the input, and with it the tolerance.
 		{
 			"crossing beyond a cut between it and the point it is merged onto",
@@ -781,7 +768,7 @@ func TestBreakIntersections(t *testing.T) {
 		},
 		// The first line's end and the fifth line's start move onto one point, from which the fifth runs along the
 		// first, to within rounding, to where they cross 0.021 away. The fourth line's start moves onto the first line
-		// between the two, cutting it there. The fifth line's piece along the first used to be returned alongside the
+		// between the two, cutting it there. The fifth line's piece along the first must not be returned alongside the
 		// first line's two pieces there.
 		{
 			"piece carried along two pieces of another line",
@@ -806,8 +793,8 @@ func TestBreakIntersections(t *testing.T) {
 			},
 		},
 		// The first line's end moves onto the start the second and third lines share, which turns it onto x=40, one
-		// float32 step from the fourth line. In a scene too small for a quadtree, pieces whose unpadded bounds do not
-		// overlap were never compared, so the two used to be returned alongside each other.
+		// float32 step from the fourth line. Their unpadded bounds do not overlap, so in a scene too small for a
+		// quadtree they must still be compared by their padded bounds.
 		{
 			"piece carried along a line one float32 step beside it",
 			[]geom.Line{
@@ -826,7 +813,7 @@ func TestBreakIntersections(t *testing.T) {
 		},
 		// The third line ends within the tolerance of 0.003 of the second line's start, which lies on the first line,
 		// and is merged onto it. That moves the third line's end by 8e-6, less than the rounding noise of 5e-5, but
-		// enough to lay it along the first line, alongside which it used to be returned.
+		// enough to lay it along the first line, which must not leave the two overlapping.
 		{
 			"endpoint moved onto a line by less than the rounding noise",
 			[]geom.Line{
@@ -843,7 +830,7 @@ func TestBreakIntersections(t *testing.T) {
 		},
 		// The third line starts beside the second, within its float32 resolution, so the second is cut there. That
 		// turns the second line by 2.5e-6, less than the rounding noise of 3e-5, but enough to lay its piece above
-		// along x=40, one float32 step from the first line, alongside which it used to be returned.
+		// along x=40, one float32 step from the first line, which must not leave the two overlapping.
 		{
 			"line cut at an endpoint beside it laid along another line",
 			[]geom.Line{
@@ -862,7 +849,7 @@ func TestBreakIntersections(t *testing.T) {
 		// The first line starts on the third and within the tolerance of 0.003 of the second, which are both cut there.
 		// That lays the second line's piece below along the third's, from which it differs at the far end only by the
 		// denormal step from (-1e-45,1e-45) to (-1e-45,-1e-45). Measured from where the pieces start, float64 cannot
-		// tell either far end from the other, so neither seemed to lie inside the other piece, and both used to be
+		// tell either far end from the other, so neither would seem to lie inside the other piece, and both would be
 		// returned.
 		{
 			"pieces sharing an endpoint whose far ends differ by a denormal step",
@@ -943,9 +930,8 @@ func TestBreakIntersectionsSplitsCollinearOverlaps(t *testing.T) {
 			},
 		},
 		// An overlap boundary within the tolerance of one line's endpoint must merge with that endpoint for both lines,
-		// not be dropped for one and kept for the other, which used to leave two pieces overlapping by half the scene.
-		// This all-collinear input has a bounding box with no finer dimension, so its tolerance is the noise floor
-		// derived from the 100-unit span, 1e-4, and the offset sits just inside it.
+		// not be dropped for one and kept for the other. The input's bounding box has zero height, so its tolerance is
+		// the noise floor derived from the 100-unit span, 1e-4, and the offset sits just inside it.
 		{
 			"overlap boundary within the tolerance of an endpoint",
 			[]geom.Line{
@@ -988,8 +974,7 @@ func TestBreakIntersectionsSplitsCollinearOverlaps(t *testing.T) {
 			},
 		},
 		// Points (t,t) lie exactly on y=x, but the cross products of the collinearity tests are inexact, and fused
-		// multiply-subtract on arm64 used to turn their zero results into rounding noise that left these overlaps
-		// uncut.
+		// multiply-subtract on arm64 can turn their zero results into rounding noise that leaves these overlaps uncut.
 		{
 			"non-integer diagonal overlap",
 			[]geom.Line{
@@ -1004,8 +989,8 @@ func TestBreakIntersectionsSplitsCollinearOverlaps(t *testing.T) {
 				geom.NewLine(geom.NewPoint(9, 9), geom.NewPoint(20, 20)),
 			},
 		},
-		// The overlap lies at x=12000, where padding Line.Bounds() by a fixed epsilon below the float32 ULP gave the
-		// vertical lines a zero-thickness bounds the quadtree never matched.
+		// The overlap lies at x=12000, where padding Line.Bounds() by a fixed epsilon below the float32 ULP would give
+		// the vertical lines zero-thickness bounds the quadtree never matches.
 		{
 			"vertical overlap far from the batch center",
 			[]geom.Line{
@@ -1019,7 +1004,7 @@ func TestBreakIntersectionsSplitsCollinearOverlaps(t *testing.T) {
 				geom.NewLine(geom.NewPoint(12000, 2000), geom.NewPoint(12000, 3000)),
 			},
 		},
-		// The squared length of the longer line overflows a float32, which used to collapse every cut point onto one
+		// The squared length of the longer line overflows a float32, which must not collapse every cut point onto one
 		// and drop both lines.
 		{
 			"overlap too long to square in a float32",
@@ -1065,9 +1050,9 @@ func TestBreakIntersectionsResultsNeverIntersect(t *testing.T) {
 			},
 		},
 		// Points (t,t) lie exactly on y=x for any float32 t, but the products in the collinearity tests are inexact,
-		// which is precisely where fused multiply-subtract used to defeat the exact-zero comparisons. An integer grid
-		// never leaves the exactly-representable region, so it cannot catch that. A few unconstrained lines are mixed
-		// in to exercise the single-crossing paths at the same time.
+		// which is where fused multiply-subtract can defeat exact-zero comparisons. An integer grid stays exactly
+		// representable, so it cannot catch that. A few unconstrained lines are mixed in to exercise the
+		// single-crossing paths at the same time.
 		{
 			name: "non-integer points on y=x",
 			seed: 2,
@@ -1315,8 +1300,8 @@ func TestPolygonFromComputesVisiblePolygon(t *testing.T) {
 			10000 - 100,
 		},
 		// The eye is level, to within the tolerance, with the point where the wall meets the right edge. The sweep
-		// starts along the +X ray from the eye, where the two lines tie, and ordering them by their order beyond that
-		// point put the edge in front, losing the vertex (100,50) and the wedge beyond it. The shadow is the
+		// starts along the +X ray from the eye, where the two lines tie, and ordering them as they are beyond that
+		// point would put the edge in front, losing the vertex (100,50) and the wedge beyond it. The shadow is the
 		// quadrilateral (80,10)-(78.7378,0)-(100,0)-(100,50).
 		{
 			"wall meeting the right edge level with the view point",
@@ -1342,8 +1327,8 @@ func TestPolygonFromComputesVisiblePolygon(t *testing.T) {
 		},
 		// The hidden second wall meets the right edge just short of the first, as seen from the view point, so along
 		// the ray to that junction the first wall and the edge cross within the tolerance of each other. The first wall
-		// is the nearer up to its own junction, but they used to be ordered as they are beyond it, losing the vertex
-		// (100,50) and the wedge (80,10)-(100,50)-(100,100) beyond it. The shadow is the quadrilateral
+		// is the nearer up to its own junction, and ordering them as they are beyond it would lose the vertex (100,50)
+		// and the wedge (80,10)-(100,50)-(100,100) beyond it. The shadow is the quadrilateral
 		// (80,10)-(76.7722,0)-(100,0)-(100,50).
 		{
 			"wall meeting the right edge just beyond another wall's junction with it",
@@ -1357,10 +1342,9 @@ func TestPolygonFromComputesVisiblePolygon(t *testing.T) {
 			10000 - 616.139,
 		},
 		// The wall from (80.1453,19.485012) is hidden behind the two vertical walls, whose ends lie within the sweep's
-		// angular tolerance of each other as seen from the view point. It was ordered against the ray to the other
-		// wall's end instead of its own, landing in front of the wall hiding it. The shadow is bounded by the rays
-		// through (80.1453,23.875984) and (80.12864,12.871094), which reach the right edge at heights 21.2385 and
-		// 6.7141.
+		// angular tolerance of each other as seen from the view point, and must not be ordered in front of the wall
+		// hiding it. The shadow is bounded by the rays through (80.1453,23.875984) and (80.12864,12.871094), which
+		// reach the right edge at heights 21.2385 and 6.7141.
 		{
 			"wall hidden behind a corner within the angular tolerance of another wall's end",
 			[]geom.Line{
@@ -1375,11 +1359,10 @@ func TestPolygonFromComputesVisiblePolygon(t *testing.T) {
 		},
 		// The second and third walls run from the junction at (99.99659,79.97016), where the first wall ends and the
 		// fourth starts, out past the right edge, so as seen from the view point both ends of each lie within the
-		// sweep's angular tolerance of the junction, and each enters and leaves in the junction's batch. Removing the
-		// third reordered what was left along the ray to the batch's first endpoint, where the third is clipped by the
-		// edge. The first wall does not reach that ray, and the edge went in front of it there, so the fourth wall,
-		// hidden behind the first, went in front of both, adding its far end (90.002594,29.996248) to the polygon. What
-		// is visible is the strip between the first wall and the right edge, closed by the third wall, whose area is
+		// sweep's angular tolerance of the junction, and each enters and leaves in the junction's batch. Ordering the
+		// heap along the ray to the batch's first endpoint, which the first wall does not reach, would put the fourth
+		// wall, hidden behind the first, in front, adding its far end (90.002594,29.996248) to the polygon. What is
+		// visible is the strip between the first wall and the right edge, closed by the third wall, whose area is
 		// 400.0375. The polygon leaves out the point where the ray through the first wall's start meets the bottom
 		// edge, which lies within the tolerance of that start, and with it 0.0048 of that area.
 		{
@@ -1398,8 +1381,8 @@ func TestPolygonFromComputesVisiblePolygon(t *testing.T) {
 		// The third wall runs from the junction at (99.98027,16.639149), where the first wall starts and the second
 		// ends, past the view point, which lies 0.058 from it, so it is seen almost edge-on. Both ends of the second
 		// wall share the junction's batch, and the ray to its far end, which the sweep reaches just before the
-		// junction, crosses the third wall's line a whole tolerance bucket beyond the first wall. Removing the second
-		// wall reordered what was left along that ray, putting the first wall, hidden behind the third, in front. What
+		// junction, crosses the third wall's line a whole tolerance bucket beyond the first wall. Reordering the heap
+		// along that ray when the second wall leaves would put the first wall, hidden behind the third, in front. What
 		// is visible is bounded by the second and third walls, the ray grazing the third wall's far end, which reaches
 		// the left edge at height 0.458, and the bounds.
 		{
@@ -1415,11 +1398,11 @@ func TestPolygonFromComputesVisiblePolygon(t *testing.T) {
 			851.194,
 		},
 		// The view point lies 0.00007 off the diagonal through the first wall and the far end of the third, which the
-		// second wall hides, so all three of those endpoints share a batch. Inserted along the ray to its own end, the
-		// first wall went in front of the second, and along the ray to the third wall's end it counts as missed, being
-		// nearly parallel to it, so the third wall was sifted past it to the front without being compared against the
-		// second. The second wall's shadow is (70,90)-(80,80)-(100,96.56221)-(100,100)-(78.281075,100), whose area is
-		// 342.9725.
+		// second wall hides, so all three of those endpoints share a batch. Ordered along the ray to its own end, the
+		// first wall would go in front of the second, and along the ray to the third wall's end it counts as missed,
+		// being nearly parallel to it, so the third wall could be sifted past it to the front without being compared
+		// against the second. The second wall's shadow is (70,90)-(80,80)-(100,96.56221)-(100,100)-(78.281075,100),
+		// whose area is 342.9725.
 		{
 			"wall hidden behind another, sharing a batch with a wall seen edge-on",
 			[]geom.Line{
@@ -1434,8 +1417,8 @@ func TestPolygonFromComputesVisiblePolygon(t *testing.T) {
 		},
 		// As above, with the walls shifted by up to 0.002, which puts the first wall's ends in batches of their own.
 		// The first wall goes in front of the second at its far end, which shares a batch with the third wall's far
-		// end, and its vertex used to be taken on the ray to that end instead, which meets only the first wall's
-		// extension, at (100,100) once clamped to the bounds. That gave an area of 9581.96.
+		// end, and its vertex must be taken there rather than on the ray to the third wall's end, which meets only the
+		// first wall's extension, at (100,100) once clamped to the bounds.
 		{
 			"wall seen edge-on going in front at an endpoint other than the first of its batch",
 			[]geom.Line{
@@ -1450,9 +1433,9 @@ func TestPolygonFromComputesVisiblePolygon(t *testing.T) {
 		},
 		// The view point lies 0.09 from the line through the first wall, so the second wall, which continues it, and
 		// the first wall's far end share a batch. The first wall goes in front of the right edge at its far end, the
-		// second wall's start, but its vertex used to be taken on the ray to the second wall's end instead, which meets
-		// only the first wall's extension, at (100,51.06041), and the second wall, entering and leaving within the
-		// batch, had no vertex at all. That gave an area of 6084.53.
+		// second wall's start, and its vertex must be taken there rather than on the ray to the second wall's end,
+		// which meets only the first wall's extension, at (100,51.06041). The second wall, entering and leaving within
+		// the batch, needs a vertex too.
 		{
 			"walls seen edge-on going in front at endpoints other than the first of their batch",
 			[]geom.Line{
@@ -1493,8 +1476,7 @@ func TestPolygonFromComputesVisiblePolygon(t *testing.T) {
 			10000 - 1150,
 		},
 		// The second wall is shorter than the tolerance of 0.01, but it closes the gap between the other two, which the
-		// view point sits 0.19 above. It used to be dropped, letting the view point see through the gap, for an area of
-		// 3115.06.
+		// view point sits 0.19 above, so it must not be dropped.
 		{
 			"wall shorter than the tolerance closing a gap",
 			[]geom.Line{
@@ -1508,8 +1490,8 @@ func TestPolygonFromComputesVisiblePolygon(t *testing.T) {
 			3001.248,
 		},
 		// The wall leaves the bounds through the right edge 0.006 from its start, which lies inside them, 0.139 from
-		// the view point, itself 0.004 from that edge. Moving the start onto the edge used to leave the whole wall
-		// outside the bounds, where it was dropped, for an area of 10000. The shadow is
+		// the view point, itself 0.004 from that edge. Moving the start onto the edge would leave the whole wall
+		// outside the bounds, to be dropped. The shadow is
 		// (99.99402,10.005692)-(100,10.005272)-(100,100)-(98.632625,100), whose area is 61.797. The polygon leaves out
 		// the wall's start, which lies within the tolerance of where the wall leaves the bounds, and with it 0.27 of
 		// that area.
@@ -1542,7 +1524,7 @@ func TestPolygonFromWithViewPointOnObstruction(t *testing.T) {
 	c := check.New(t)
 
 	// A zero-thickness wall through the eye occludes only the measure-zero set of rays along its own line, so every
-	// rotation of it must leave the entire bounds visible; anything else breaks rotational symmetry.
+	// rotation of it must leave the entire bounds visible.
 	bounds := geom.NewRect(0, 0, 100, 100)
 	viewPt := geom.NewPoint(50, 50)
 	for i := range 24 {
@@ -1566,10 +1548,10 @@ func TestPolygonFromWithObstructionNearBoundsCorner(t *testing.T) {
 	c := check.New(t)
 
 	// A wall endpoint that subtends a small fraction of a degree from a bounds corner is a distinct event from the
-	// corner itself. The old fixed 0.01-degree batching tolerance merged the two, silently deleting the wall's shadow
-	// (or, mirrored, leaking area through the gap), so the expected area is computed independently here.
+	// corner itself; a fixed 0.01-degree batching tolerance would merge the two, deleting the wall's shadow (or,
+	// mirrored, leaking area through the gap). The expected area is computed independently.
 	viewPt := geom.NewPoint(50, 50)
-	const offDeg = 0.008 // Degrees off the exact eye-to-corner ray, well inside the old fixed tolerance.
+	const offDeg = 0.008 // Degrees off the exact eye-to-corner ray, well inside a 0.01-degree tolerance.
 	theta := (225 + offDeg) * math.Pi / 180
 	e := geom.NewPoint(float32(50+63.64*math.Cos(theta)), float32(50+63.64*math.Sin(theta)))
 	w := geom.NewPoint(90, 5)
@@ -1646,12 +1628,11 @@ func nearPolygonBoundary(polygon []geom.Point, p geom.Point, guard float32) bool
 func TestPolygonFromHoldsItsInvariants(t *testing.T) {
 	c := check.New(t)
 
-	// Randomized scenes, checked against the properties that must hold for every one of them: the polygon's vertices
-	// are finite and inside the bounds, it never encloses more than the bounds do, and sampled interior points agree
-	// with an independent line-of-sight computation, which is what catches an under-reported polygon that the area
-	// bound and clamped vertices cannot. Obstructions are allowed to run past the edges, which is what makes the
-	// viewport clipping part of what is under test, and they are piped through BreakIntersections because New
-	// documents that its obstructions must not intersect each other.
+	// Randomized scenes must yield a polygon whose vertices are finite and inside the bounds, that encloses no more
+	// than the bounds do, and whose sampled interior points agree with an independent line-of-sight computation, which
+	// catches an under-reported polygon that the other checks cannot. Obstructions may run past the edges, putting the
+	// viewport clipping under test, and are piped through BreakIntersections because New requires that they not
+	// intersect each other.
 	rng := rand.New(rand.NewPCG(1967, 5150)) //nolint:gosec // Yes, it is ok to use a weak prng here
 	for i := range 20000 {
 		x := float32(rng.IntN(200) - 100)
@@ -1669,8 +1650,7 @@ func TestPolygonFromHoldsItsInvariants(t *testing.T) {
 		obstructions := visibility.BreakIntersections(raw)
 		viewPt := geom.NewPoint(x+rng.Float32()*width, y+rng.Float32()*height)
 		polygon := visibility.New(bounds, obstructions).PolygonFrom(viewPt)
-		// The failure text is only built when something is actually wrong, so that describing 20000 healthy scenes
-		// does not cost more than generating them.
+		// The failure text is only built on failure, so that 20000 healthy scenes stay cheap.
 		problem := ""
 		switch {
 		case len(polygon) == 0:
@@ -1704,11 +1684,10 @@ func TestPolygonFromHoldsItsInvariants(t *testing.T) {
 		if width <= 2*guard || height <= 2*guard {
 			continue
 		}
-		// The view point only has to be clear of the sweep's own drop tolerance -- a wall within epsilon of the eye
-		// is deliberately treated as not blocking anything -- rather than of the much larger sampling guard. Keeping
-		// the eye guard near the actual drop threshold (the formula mirrors the sweep's epsilon derivation) is what
-		// lets these scenes exercise eyes sitting close to walls and to the lines through them, where shared-point
-		// event ordering is at its most delicate.
+		// The view point need only be clear of the sweep's own drop tolerance, within which a wall blocks nothing,
+		// rather than of the much larger sampling guard. The eye guard mirrors the sweep's epsilon derivation, letting
+		// these scenes put the eye close to walls and to the lines through them, where shared-point event ordering is
+		// most delicate.
 		eyeGuard := 4 * max(min(width, height)*1e-4, max(width, height)*1e-6, 1e-6)
 		eyeClear := true
 		for _, o := range obstructions {
@@ -1783,8 +1762,8 @@ func TestPolygonFromIsScaleInvariant(t *testing.T) {
 		wantVertices int
 		wantRatio    float64
 	}{
-		// A tolerance fixed in world units makes small scenes silently collapse: at a bounds size of 0.01 the square's
-		// shadow used to disappear entirely, dropping the polygon from 8 vertices to 5.
+		// A tolerance fixed in world units would make small scenes collapse: at a bounds size of 0.01 the square's
+		// shadow would vanish, dropping the polygon from 8 vertices to 5.
 		{
 			"square",
 			[]float32{1000, 100, 10, 1, 0.1, 0.01, 0.001},
@@ -1798,7 +1777,7 @@ func TestPolygonFromIsScaleInvariant(t *testing.T) {
 			8,
 			0.72,
 		},
-		// The sweep's starting ray direction is derived from the scene's extent. A fixed +1 offset vanishes below the
+		// The sweep's starting ray length is derived from the scene's extent. A fixed length of 1 vanishes below the
 		// float32 resolution of scene-local coordinates at 2^24 and beyond, degrading the seeded heap to insertion
 		// order and letting far walls show through near ones.
 		{
@@ -1831,8 +1810,7 @@ func TestNewWithEmptyOrNonFiniteBounds(t *testing.T) {
 	c := check.New(t)
 
 	// No point lies inside an empty rectangle, so there is nothing to see from anywhere. A bounds with a NaN or
-	// infinite coordinate cannot yield finite vertices, so it is treated as empty and every polygon request returns nil
-	// rather than garbage such as [+Inf,+Inf NaN,NaN ...].
+	// infinite coordinate cannot yield finite vertices, so it is treated as empty.
 	nan := float32(math.NaN())
 	inf := float32(math.Inf(1))
 	obstructions := []geom.Line{geom.NewLine(geom.NewPoint(10, 10), geom.NewPoint(20, 20))}
@@ -1884,8 +1862,8 @@ func TestPolygonFromWithBoundsFarFromOrigin(t *testing.T) {
 	area := polygonArea(polygon)
 	c.True(math.Abs(area-9100) <= 9100*0.01, "area %v, want 9100", area)
 
-	// The same obstructed scene at an offset of 1e7, where a tolerance floor derived from the raw coordinate
-	// magnitude reaches 10 world units and silently swallows the wall's shadow.
+	// The same obstructed scene at an offset of 1e7, where a tolerance floor derived from the raw coordinate magnitude
+	// would reach 10 world units and swallow the wall's shadow.
 	v = visibility.New(geom.NewRect(1e7, 1e7, 100, 100), []geom.Line{
 		geom.NewLine(geom.NewPoint(1e7+10, 1e7+10), geom.NewPoint(1e7+90, 1e7+10)),
 	})
@@ -1895,8 +1873,8 @@ func TestPolygonFromWithBoundsFarFromOrigin(t *testing.T) {
 	c.True(math.Abs(area-9100) <= 9100*0.01, "area %v, want 9100", area)
 
 	// A small scene very far from the origin keeps the polygon-or-nil contract too. World float32 coordinates at 5e7
-	// are spaced 4 units apart, so the corners round and the area is only representation-accurate, but the polygon
-	// must exist and be sane rather than collapse to nil.
+	// are 4 units apart, so the corners round and the area is only approximate, but the polygon must not collapse to
+	// nil.
 	polygon = visibility.New(geom.NewRect(5e7, 5e7, 50, 50), nil).PolygonFrom(geom.NewPoint(5e7+25, 5e7+25))
 	c.Equal(4, len(polygon), "%v", polygon)
 	area = polygonArea(polygon)
@@ -1906,9 +1884,9 @@ func TestPolygonFromWithBoundsFarFromOrigin(t *testing.T) {
 func TestPolygonFromWithSliverBounds(t *testing.T) {
 	c := check.New(t)
 
-	// A bounds far thinner than it is long has an epsilon, derived from the long dimension, that swallows the short
-	// one, so the sweep's output collapses to fewer than three distinct vertices. The contract is a real polygon or
-	// nil, never a degenerate one- or two-vertex slice.
+	// A bounds far thinner than it is long has a tolerance, floored by the long dimension, that swallows the short one,
+	// collapsing the sweep's output to fewer than three distinct vertices. The result must then be nil, never a one- or
+	// two-vertex slice.
 	v := visibility.New(geom.NewRect(0, 0, 100, 0.0001), nil)
 	c.Nil(v.PolygonFrom(geom.NewPoint(50, 0.00005)))
 }
@@ -1916,10 +1894,9 @@ func TestPolygonFromWithSliverBounds(t *testing.T) {
 func TestPolygonFromWithEyeNearLongWall(t *testing.T) {
 	c := check.New(t)
 
-	// The eye-proximity filter used to compute its distance with a formulation that cancels catastrophically for a
-	// point near a long segment, silently discarding any wall whose true distance from the eye fell below roughly the
-	// wall's length times 2.4e-4. A full-width wall in a long room, with the eye 100 tolerances away, then let the
-	// eye see straight through: the whole 100000 came back instead of the 50000 above the wall.
+	// A distance formulation that cancels catastrophically for a point near a long segment would discard any wall
+	// closer to the eye than roughly the wall's length times 2.4e-4. Here the eye is 100 tolerances from a full-width
+	// wall in a long room, and must see only the 50000 above the wall, not the whole 100000.
 	v := visibility.New(geom.NewRect(0, 0, 10000, 10), []geom.Line{
 		geom.NewLine(geom.NewPoint(0, 5), geom.NewPoint(10000, 5)),
 	})
@@ -1931,9 +1908,9 @@ func TestPolygonFromWithEyeNearLongWall(t *testing.T) {
 		c.True(pt.Y >= 5-0.1, "vertex %v leaked below the wall", pt)
 	}
 
-	// Obstructions are explicitly allowed to run past the bounds, so the error must not scale with the caller's
-	// segment length either: this wall is supplied as a two-million-unit segment, of which only the 100-unit span
-	// inside the bounds matters, and the eye sits 45 units away from it.
+	// Obstructions may run past the bounds, so the error must not scale with the caller's segment length either: this
+	// wall is supplied as a two-million-unit segment, of which only the 100-unit span inside the bounds matters, and
+	// the eye sits 45 units away from it.
 	v = visibility.New(geom.NewRect(0, 0, 100, 100), []geom.Line{
 		geom.NewLine(geom.NewPoint(-1e6, 50), geom.NewPoint(1e6+100, 50)),
 	})
@@ -1946,15 +1923,13 @@ func TestPolygonFromWithEyeNearLongWall(t *testing.T) {
 func TestPolygonFromWithEyeNearWallLine(t *testing.T) {
 	c := check.New(t)
 
-	// An eye sitting close to the infinite line through a wall or bounds edge used to flip the sweep's shared-point
-	// tie-break: the tie between a wall and the bounds edge its clipped endpoint lies on was ordered through a
-	// two-class angle key with a discontinuity exactly at the near-collinear angle, so whole scene-scale regions
-	// leaked past the wall or were cut away. Both scenes are failures recorded while strengthening the randomized
-	// invariants test.
+	// An eye close to the infinite line through a wall or bounds edge puts the tie between the wall and the bounds edge
+	// its clipped endpoint lies on at a near-collinear angle, where an ordering key with a discontinuity there would
+	// leak whole regions past the wall or cut them away.
 
-	// Over-report: the wall's entire shadow triangle used to leak into the polygon. The eye is 0.55 from the wall's
-	// line, and the wall is clipped against the bottom and left edges, so the visible area is the bounds minus the
-	// triangle the wall cuts off: 118*36 - (93.4055*34.5872)/2.
+	// Over-report: the wall's shadow triangle must not leak into the polygon. The eye is 0.55 from the wall's line, and
+	// the wall is clipped against the bottom and left edges, so the visible area is the bounds minus the triangle the
+	// wall cuts off: 118*36 - (93.4055*34.5872)/2.
 	v := visibility.New(geom.NewRect(-30, 45, 118, 36), []geom.Line{
 		geom.NewLine(geom.NewPoint(69.05682, 42.907578), geom.NewPoint(-48.18782, 86.32094)),
 	})
@@ -1971,7 +1946,7 @@ func TestPolygonFromWithEyeNearWallLine(t *testing.T) {
 	}
 
 	// Under-report: the eye is 0.23 from the top edge of a sliver bounds, and the visible region below the third wall
-	// used to be cut away.
+	// must not be cut away.
 	v = visibility.New(geom.NewRect(-76, -54, 78, 5), []geom.Line{
 		geom.NewLine(geom.NewPoint(-52.016544, -51.661396), geom.NewPoint(-71.98019, -51.785614)),
 		geom.NewLine(geom.NewPoint(16.898869, -52.708485), geom.NewPoint(15.464588, -50.48328)),
@@ -1986,10 +1961,10 @@ func TestPolygonFromWithEyeNearWallLine(t *testing.T) {
 func TestBreakIntersectionsDropsDegenerateLines(t *testing.T) {
 	c := check.New(t)
 
-	// A single non-finite line must not poison the batch: an infinite coordinate used to drive the tolerance to +Inf,
-	// making every point compare equal and dropping every segment, while a NaN collapsed the tolerance to its floor. A
-	// zero-length line has nothing to split and nothing to contribute as an obstruction. The bad line is dropped
-	// without cutting any line it lies on, and the rest of the batch is still split normally.
+	// A single non-finite line must not poison the batch: an infinite coordinate would drive the tolerance to +Inf,
+	// dropping every segment, and a NaN would collapse it to its floor. A zero-length line has nothing to split and
+	// nothing to contribute as an obstruction. The bad line is dropped without cutting any line it lies on, and the
+	// rest of the batch is still split normally.
 	nan := float32(math.NaN())
 	inf := float32(math.Inf(1))
 	crossing := []geom.Line{
@@ -2099,13 +2074,13 @@ func ExampleNew() {
 }
 
 func ExampleBreakIntersections() {
-	// Lines that cross each other
+	// Lines that cross each other.
 	lines := []geom.Line{
 		geom.NewLine(geom.NewPoint(0, 0), geom.NewPoint(10, 10)),
 		geom.NewLine(geom.NewPoint(0, 10), geom.NewPoint(10, 0)),
 	}
 
-	// Each one comes back split at the crossing, ready to pass to New
+	// Each one comes back split at the crossing, ready to pass to New.
 	for _, line := range visibility.BreakIntersections(lines) {
 		fmt.Println(line)
 	}
@@ -2127,7 +2102,7 @@ func ExampleVisibility_PolygonFrom() {
 	v := visibility.New(bounds, obstructions)
 	polygon := v.PolygonFrom(geom.NewPoint(15, 15))
 
-	// polygon holds the vertices of the visible area, in sweep order
+	// polygon holds the vertices of the visible area, in sweep order.
 	fmt.Println(len(polygon), "vertices,", int(polygonArea(polygon)), "square units visible")
 
 	// Output: 7 vertices, 7672 square units visible

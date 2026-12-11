@@ -25,6 +25,7 @@ type node[N Node] struct {
 	rect     geom.Rect
 }
 
+// Bounds implements Node.
 func (n *node[N]) Bounds() geom.Rect {
 	return n.rect
 }
@@ -78,12 +79,10 @@ func (n *node[N]) remove(obj N) bool {
 	return false
 }
 
-// splitIfNeeded subdivides a leaf once its contents reach the threshold, pushing each object down into the child that
-// fully contains it. Objects straddling the cell's center line fit no child and stay in this cell's contents. Only
-// leaves split, so a cell subdivides at most once — see QuadTree for the degenerate-input behavior this implies. A cell
-// too small to halve never splits, as a child could equal it. An infinite width or height, which only a root spanning
-// more than MaxFloat32 and the cells along its far edges have, is halved as though it ended at MaxFloat32, which no
-// node passes.
+// splitIfNeeded subdivides a leaf once its contents reach the threshold, pushing each object into the child that fully
+// contains it; objects straddling a center line stay in this cell. A cell too small to halve never splits, as a child
+// could equal it. An infinite width or height (a root spanning more than MaxFloat32, and the cells along its far edges)
+// is halved as though it ended at MaxFloat32, which no node passes.
 func (n *node[N]) splitIfNeeded(threshold int) {
 	if n.isLeaf() {
 		hw := n.rect.Width / 2

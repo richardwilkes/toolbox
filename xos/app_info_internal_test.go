@@ -15,9 +15,6 @@ import (
 	"github.com/richardwilkes/toolbox/v2/check"
 )
 
-// TestModuleVersion verifies that AppVersion is taken from the main module's version without the "+dirty" suffix that
-// go build adds for a modified checkout, as VCSModified tells that instead, and not from the pseudo-version of a commit
-// with no tagged version before it.
 func TestModuleVersion(t *testing.T) {
 	c := check.New(t)
 	for version, want := range map[string]string{

@@ -32,8 +32,8 @@ const openOp = "open"
 type SafeFile struct {
 	*os.File
 	commitErr error
-	// What describes the file target names, if keepMetadata found it, and groupACL and namedACL hold what aclGroup gives
-	// of it, on Linux and macOS.
+	// found describes the file target names, if keepMetadata found it. On Linux and macOS, groupACL and namedACL hold
+	// what aclGroup gives of that file.
 	found     os.FileInfo
 	dir       dirHandle // the directory that target and temp are named in
 	name      string
@@ -83,33 +83,31 @@ func CreateSafeFile(filename string) (*SafeFile, error) {
 }
 
 // CreateSafeFileWithMode creates a temporary file in the same directory as filename, which Commit will rename to
-// filename. If filename is a symbolic link, the file it points to is used in its place, so the link itself is
-// preserved; an error is returned if the links form a loop. If the file does not exist, it is created with the given
-// mode (before umask); an existing file keeps the mode it has. Returns os.ErrInvalid if filename is empty, ends in a
-// path separator, or has "." or ".." as its final element, an error wrapping it if filename leads to a special file,
-// such as a device or FIFO, which Commit would replace with a regular file rather than write to, and one wrapping
-// syscall.EISDIR if filename leads to a directory, which Commit could not replace.
+// filename. If filename is a symbolic link, the file it leads to is replaced instead, preserving the link; an error is
+// returned if the links form a loop. A new file is created with mode (before umask); an existing file keeps its mode.
+// It returns os.ErrInvalid if filename is empty, ends in a path separator, or has "." or ".." as its final element; an
+// error wrapping os.ErrInvalid if filename leads to a special file, such as a device or FIFO, which Commit would
+// replace rather than write to; and one wrapping syscall.EISDIR if filename leads to a directory.
 //
-// On Linux and macOS, an existing file also keeps its owner and group, its extended attributes, which on Linux include
-// its POSIX ACL, though not security.capability, security.evm or security.ima, which grant privileges to or vouch for
-// its old content, and on macOS its ACL. Of these, any the OS doesn't let the temporary file be given is left off it,
-// and Commit fails, leaving the file as it was, if it can't read them. If the temporary file can't be given the file's
-// group, its group is given no permission that others lack, nor others any that the file's group lacks, and if it
-// can't be given the file's POSIX ACL, its group is given none that the ACL's entry for the file's group or one of its
-// entries for a named user lacks, nor others any that one of its entries for a named user or group lacks, as its mask
-// limits them.
+// On Linux and macOS, an existing file also keeps its owner, group and extended attributes other than
+// security.capability, security.evm and security.ima, which grant privileges to or vouch for its old content. On Linux,
+// these include its POSIX ACL; on macOS, its ACL is kept too. Any of these the OS won't let the temporary file be given
+// are left off it; Commit fails, leaving the file as it was, if it can't read them. If the temporary file can't be
+// given the file's group, its group gets no permission that others lack, nor others any that the file's group lacks. If
+// it can't be given the file's POSIX ACL, its group gets none that the ACL's entry for the file's group or any entry
+// for a named user lacks, nor others any that an entry for a named user or group lacks, each as the mask limits it.
 //
-// On Windows, an existing file also keeps its DACL as it is, inherited ACEs included, its owner, unless Windows doesn't
-// let the temporary file be given that owner, its hidden, system, not-content-indexed and temporary attributes, its
-// alternate data streams and extended attributes, and its encryption, for whoever can decrypt it, or compression, and
-// its sparseness, which the temporary file has from the start, or if the file is created or replaced before Commit, is
-// given by Commit; Commit fails, leaving the file as it was, if it can't read these or give the temporary file any but
-// the owner. Until Commit, the temporary file is shared with no one for reading or writing, and if the file exists, has
-// a DACL that gives only its owner access; if the file no longer exists by then, Commit gives it the DACL a new file
-// there gets instead. If filename picks an alternate data stream of a file, such as "file.txt:s", the temporary file is
-// a new stream of that file instead; if that file doesn't exist, it is created with the given mode, and removed again
-// if not committed, unless anything has been put in it by then. As Windows can't rename a stream onto one that exists,
-// Commit renames any stream filename picks aside first, so for a moment, neither is in place.
+// On Windows, an existing file also keeps its DACL as it is (inherited ACEs included), its owner if Windows lets the
+// temporary file be given it, its hidden, system, not-content-indexed and temporary attributes, its alternate data
+// streams and extended attributes, its encryption (for whoever can decrypt it) or compression, and its sparseness. The
+// temporary file has the encryption, compression and sparseness from the start or, if the file is created or replaced
+// before Commit, is given them by Commit. Commit fails, leaving the file as it was, if it can't read these or give the
+// temporary file any but the owner. Until Commit, the temporary file is shared with no one for reading or writing and,
+// if the file exists, has a DACL giving only its owner access; if the file no longer exists by then, Commit gives it
+// the DACL a new file there gets instead. If filename names an alternate data stream, such as "file.txt:s", the
+// temporary file is a new stream of that file; a missing file is created with mode and removed again if not committed,
+// unless something has been put in it by then. As Windows can't rename a stream onto an existing one, Commit first
+// renames any such stream aside, so for a moment neither is in place.
 func CreateSafeFileWithMode(filename string, mode os.FileMode) (_ *SafeFile, err error) {
 	if filename == "" || os.IsPathSeparator(filename[len(filename)-1]) {
 		return nil, os.ErrInvalid
@@ -134,10 +132,9 @@ func CreateSafeFileWithMode(filename string, mode os.FileMode) (_ *SafeFile, err
 			target = file
 		} else {
 			// A file can't be renamed onto a stream of another, so the temporary file is a new stream of the same file.
-			// That would create the file if it doesn't exist, without telling whether it did, so it is created first
-			// with O_EXCL, which tells, as only a file created here may be removed. It is created writable, as no
-			// stream of a read-only file can be created, and kept open until the stream exists, which keeps it from
-			// being replaced.
+			// Creating it would silently create a missing file, so the file is created first with O_EXCL to learn
+			// whether this call created it, as only then may it be removed. It is created writable, as a read-only file
+			// can't get a new stream, and kept open until the stream exists, so it can't be replaced meanwhile.
 			temp = file + ":safe" + rand.Text()
 			if created, err = dir.OpenFile(file, os.O_RDONLY|os.O_CREATE|os.O_EXCL, 0o600); err != nil &&
 				!errors.Is(err, os.ErrExist) {
@@ -145,9 +142,8 @@ func CreateSafeFileWithMode(filename string, mode os.FileMode) (_ *SafeFile, err
 			}
 		}
 	}
-	// A new file gets the requested mode. Commit gives the temporary file an existing file's mode, so until then it is
-	// 0600, keeping the data private, except on Windows, where a mode sets only the read-only attribute, and createTemp
-	// keeps the data private instead.
+	// A new file gets the requested mode. Until Commit gives the temporary file an existing file's mode, it is 0600 to
+	// keep the data private; on Windows, where a mode sets only the read-only attribute, createTemp does so instead.
 	perm := os.FileMode(0o600)
 	var f *os.File
 	var fi os.FileInfo
@@ -177,7 +173,7 @@ func CreateSafeFileWithMode(filename string, mode os.FileMode) (_ *SafeFile, err
 		var pathErr *fs.PathError
 		f, private, err = dir.createTemp(temp, joinPath(dir.path, target), perm, replaced)
 		if errors.As(err, &pathErr) {
-			// Named as the file asked for, as by os.WriteFile, rather than by the temporary file's random name.
+			// Name filename, as os.WriteFile would, not the temporary file's random name.
 			err = &fs.PathError{Op: pathErr.Op, Path: filename, Err: pathErr.Err}
 		}
 	}
@@ -220,9 +216,8 @@ func (f *SafeFile) OriginalName() string {
 	return f.name
 }
 
-// Commit renames the temporary file over the original file. If already called, it does nothing but return that call's
-// result again; it returns os.ErrInvalid if Close was called first. Close may still be called afterward, but does
-// nothing.
+// Commit renames the temporary file over the original file. If already called, it returns that call's result again; it
+// returns os.ErrInvalid if Close was called first. Close may still be called afterward, but does nothing.
 func (f *SafeFile) Commit() error {
 	return f.commit(func() error {
 		if _, err := f.keepMode(); err != nil {
@@ -269,9 +264,9 @@ func (f *SafeFile) commit(prepare func() error) (err error) {
 	return nil
 }
 
-// keepMode gives the temporary file the permission bits of the file it is to replace, as found describes it, or if
-// that is nil, as findTarget finds it, if there is one, which it was not created with, less those limitGroup clears,
-// and reports whether it does.
+// keepMode gives the temporary file the permission bits of the file it is to replace, less those limitGroup clears, and
+// reports whether there is such a file. If keepMetadata found none, findTarget looks again, as one may have been
+// created since.
 func (f *SafeFile) keepMode() (bool, error) {
 	if f.found == nil {
 		if err := f.findTarget(); err != nil || f.found == nil {
@@ -286,8 +281,7 @@ func (f *SafeFile) keepMode() (bool, error) {
 	return true, f.chmod(mode)
 }
 
-// chmod changes the mode of the temporary file. This is best-effort, since some filesystems (e.g. certain SMB/CIFS
-// mounts) don't support chmod.
+// chmod changes the temporary file's mode, unless its file system doesn't support chmod, as with some SMB/CIFS mounts.
 func (f *SafeFile) chmod(mode os.FileMode) error {
 	if err := f.Chmod(mode); err != nil && !errors.Is(err, syscall.ENOTSUP) && !errors.Is(err, syscall.EOPNOTSUPP) {
 		return errs.Wrap(err)

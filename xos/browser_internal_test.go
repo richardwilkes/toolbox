@@ -19,8 +19,6 @@ import (
 	"github.com/richardwilkes/toolbox/v2/check"
 )
 
-// TestOpenBrowserReportsOpenerFailure verifies that OpenBrowser returns an error when the opener exits with a failure
-// status.
 func TestOpenBrowserReportsOpenerFailure(t *testing.T) {
 	if runtime.GOOS != MacOS {
 		t.Skip("other openers may report a missing file in a desktop dialog")
@@ -28,8 +26,6 @@ func TestOpenBrowserReportsOpenerFailure(t *testing.T) {
 	check.New(t).HasError(OpenBrowser(filepath.Join(t.TempDir(), "missing.txt")))
 }
 
-// TestRunOpenerReturnsWhileOpenerRuns verifies that an opener that keeps running does not hold the caller for a second
-// or more.
 func TestRunOpenerReturnsWhileOpenerRuns(t *testing.T) {
 	if runtime.GOOS == WindowsOS {
 		t.Skip("no sleep command")
@@ -46,8 +42,6 @@ func TestRunOpenerReturnsWhileOpenerRuns(t *testing.T) {
 	c.True(elapsed < time.Second, "runOpener held the caller for %v", elapsed)
 }
 
-// TestBrowserCommand verifies that a target resembling an option, or containing characters cmd.exe or explorer would
-// re-parse, reaches the opener as a single argument it cannot read as an option, or is left to shellOpen.
 func TestBrowserCommand(t *testing.T) {
 	c := check.New(t)
 	for _, tc := range []struct {
@@ -58,10 +52,9 @@ func TestBrowserCommand(t *testing.T) {
 	}{
 		{goos: MacOS, target: "-aTerminal", cmd: "open", args: []string{"--", "-aTerminal"}},
 		{goos: LinuxOS, target: "-notes.txt", cmd: "xdg-open", args: []string{"./-notes.txt"}},
-		// No command: OpenBrowser hands the URL to the shell, as cmd.exe would run "calc" and rundll32 would pass Go's
-		// quoting and escaping through as part of the URL.
+		// Left to shellOpen, as cmd.exe would run "calc" and rundll32 would pass Go's quoting through in the URL.
 		{goos: WindowsOS, target: `https://x.com/?q="a b"&calc`},
-		// No command: OpenBrowser hands the path to the shell, as explorer would split it at the comma.
+		// Left to shellOpen, as explorer would split it at the comma.
 		{goos: WindowsOS, target: `C:\docs\a,b.pdf`},
 	} {
 		cmd, args, err := browserCommand(tc.goos, tc.target)

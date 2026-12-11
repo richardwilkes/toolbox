@@ -122,12 +122,10 @@ func TestBitSetNegativeIndexes(t *testing.T) {
 	checkBitSetContents(c, &bs, "ClearRange starting below 0", 2)
 }
 
-// TestBitSetClearRangeBruteForce checks ClearRange against a per-bit reference across many start/end pairs, including
-// ranges that extend well past the allocated storage.
 func TestBitSetClearRangeBruteForce(t *testing.T) {
 	c := check.New(t)
-	// The set bits stay within words 0..3 (highest is 255) while 'end' runs far past that allocation, so the
-	// capped-final-word path is exercised with set bits beyond (end & bitIndexMask).
+	// Set bits stay within words 0..3 while 'end' runs far past them, so ClearRange's capped final word holds set bits
+	// above (end & bitIndexMask).
 	const setLimit = 255
 	const endLimit = 600
 	for start := 0; start <= setLimit; start += 7 {
@@ -185,8 +183,8 @@ func TestBitSetEqual(t *testing.T) {
 	var bs3, bs4 BitSet
 	bs3.Set(5)
 	bs4.Set(5)
-	bs4.Set(100)   // This will expand the data array
-	bs4.Clear(100) // Clear it but data array remains larger
+	bs4.Set(100)
+	bs4.Clear(100)
 	c.False(bs3.Equal(&bs4))
 	bs3.EnsureCapacity(2)
 	c.True(bs3.Equal(&bs4))
@@ -208,7 +206,7 @@ func TestBitSetLoad(t *testing.T) {
 	c := check.New(t)
 
 	var bs BitSet
-	bs.Set(5) // Set some bits first
+	bs.Set(5)
 	bs.Load([]uint64{})
 	c.Equal(0, bs.Count())
 	c.Nil(bs.data)
@@ -249,11 +247,11 @@ func TestBitSetLoad(t *testing.T) {
 	c.Equal(2, bs.Count())
 	c.True(bs.State(0))
 	c.True(bs.State(2))
-	c.Equal(1, len(bs.data)) // Should be trimmed to 1 word
+	c.Equal(1, len(bs.data))
 
 	bs.Load([]uint64{0, 0, 0})
 	c.Equal(0, bs.Count())
-	c.Nil(bs.data) // Should be trimmed to nil
+	c.Nil(bs.data)
 
 	bs.Load([]uint64{^uint64(0)})
 	c.Equal(64, bs.Count())
@@ -264,7 +262,7 @@ func TestBitSetLoad(t *testing.T) {
 	bs.Set(100)
 	bs.Set(200)
 	originalCount := bs.Count()
-	c.True(originalCount > 64) // Should be more than 64 from previous test
+	c.True(originalCount > 64)
 	bs.Load([]uint64{0b11})
 	c.Equal(2, bs.Count())
 	c.True(bs.State(0))
@@ -278,10 +276,8 @@ func TestBitSetLoad(t *testing.T) {
 	c.Nil(bs.data)
 }
 
-// checkBitSetContents verifies that 'bs' has exactly the bits in 'indexes' set: each is set, Count() matches both
-// len(indexes) and a tally made by walking NextSet(), and a trimmed clone equals a BitSet built from Set() calls.
-// Trimming is needed because Equal() also compares storage lengths, which vary with how storage was grown. 'indexes'
-// must not contain duplicates.
+// checkBitSetContents verifies that 'bs' has exactly the bits in 'indexes' set; 'indexes' must not contain duplicates.
+// Both sides are trimmed before the Equal() check, since it also compares storage lengths.
 func checkBitSetContents(c check.Checker, bs *BitSet, label string, indexes ...int) {
 	c.Helper()
 	var expected BitSet
@@ -581,12 +577,10 @@ func TestBitSetXor(t *testing.T) {
 	checkBitSetContents(c, &bs1, "aliased")
 }
 
-// TestBitSetLogicalOpsBruteForce checks And, Or and Xor against per-bit references across a variety of receiver and
-// argument shapes, including empty sets and both orderings of which side has more words.
 func TestBitSetLogicalOpsBruteForce(t *testing.T) {
 	c := check.New(t)
-	// The specs are (step, highest) pairs; a step of 0 produces an empty set. The highest values are chosen so the sets
-	// span one to four words, with 63 and 64 on either side of the first word boundary.
+	// Specs are (step, highest) pairs; a step of 0 yields an empty set. The sets span one to four words, with 63 and 64
+	// on either side of the first word boundary.
 	specs := [][2]int{{0, 0}, {1, 5}, {3, 63}, {1, 64}, {7, 130}, {5, 255}, {64, 255}}
 	build := func(spec [2]int) (*BitSet, map[int]bool) {
 		bs := &BitSet{}

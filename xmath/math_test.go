@@ -28,7 +28,6 @@ func TestAbsInt(t *testing.T) {
 	c.Equal(int32(7), xmath.AbsInt(int32(-7)))
 	c.Equal(int64(7), xmath.AbsInt(int64(-7)))
 
-	// The most-negative value saturates to the maximum rather than overflowing.
 	c.Equal(int8(math.MaxInt8), xmath.AbsInt(int8(math.MinInt8)))
 	c.Equal(int16(math.MaxInt16), xmath.AbsInt(int16(math.MinInt16)))
 	c.Equal(int32(math.MaxInt32), xmath.AbsInt(int32(math.MinInt32)))
@@ -82,13 +81,13 @@ func TestGCD(t *testing.T) {
 	c.Equal(4, xmath.GCD(-8, -12))
 	c.Equal(0, xmath.GCD(0, 0))
 
-	// Negating MinInt must not overflow: its magnitude 2^63 shares the factor 2 with 6, so the GCD is 2, not -2.
+	// The magnitude of MinInt, 2^63, must not overflow.
 	c.Equal(2, xmath.GCD(math.MinInt, 6))
 	c.Equal(2, xmath.GCD(6, math.MinInt))
 	c.Equal(1, xmath.GCD(math.MinInt, 3))
 	c.Equal(1, xmath.GCD(math.MinInt, math.MaxInt)) // GCD(2^63, 2^63-1): consecutive integers are coprime.
 
-	// When every non-zero operand is MinInt, the true GCD (2^63) is not representable, so it saturates to MaxInt.
+	// The true GCD, 2^63, saturates.
 	c.Equal(math.MaxInt, xmath.GCD(math.MinInt, 0))
 	c.Equal(math.MaxInt, xmath.GCD(0, math.MinInt))
 	c.Equal(math.MaxInt, xmath.GCD(math.MinInt, math.MinInt))

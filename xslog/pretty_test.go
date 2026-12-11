@@ -27,8 +27,6 @@ import (
 	"github.com/richardwilkes/toolbox/v2/xterm"
 )
 
-// TestPrettyHandlerNoColorForNonTerminal verifies that a handler over a non-terminal writer emits no ANSI escapes,
-// while one with an explicit color ColorSupportOverride does.
 func TestPrettyHandlerNoColorForNonTerminal(t *testing.T) {
 	c := check.New(t)
 
@@ -129,8 +127,6 @@ func TestPrettyHandlerStackTrace(t *testing.T) {
 	c.Contains(buf.String(), `Caused by: user said \x1b[31m\rforged`+"\n")
 }
 
-// TestPrettyHandlerDerivedStackTrace verifies that handlers derived via WithAttrs/WithGroup emit the stack traces from
-// their records and from their own attributes, and that those traces do not leak into the base handler's records.
 func TestPrettyHandlerDerivedStackTrace(t *testing.T) {
 	c := check.New(t)
 	for _, derive := range []struct {
@@ -176,8 +172,6 @@ func TestPrettyHandlerEmptyMsg(t *testing.T) {
 	c.Equal(2, strings.Count(buf.String(), " | "))
 }
 
-// TestPrettyHandlerMessage verifies that a message cannot start a line of its own or send control sequences to a
-// terminal.
 func TestPrettyHandlerMessage(t *testing.T) {
 	for _, one := range []struct {
 		name string

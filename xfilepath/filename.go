@@ -154,8 +154,8 @@ func BaseName(path string) string {
 func TrimExtension(path string) string {
 	// The volume name can contain dots (e.g. `\\host\share.x`), so look for the extension only after it.
 	ext := filepath.Ext(path[len(filepath.VolumeName(path)):])
-	// Leading dots mark a hidden file (e.g. ".bashrc" or "..foo") or a directory reference ("..") rather than an
-	// extension, so if only dots precede what filepath.Ext matched in the final path element there is nothing to trim.
+	// Leading dots mark a hidden file (".bashrc", "..foo") or a directory reference (".."), not an extension, so trim
+	// nothing if only dots precede ext in the final element.
 	if strings.Trim(strings.TrimSuffix(filepath.Base(path), ext), ".") == "" {
 		return path
 	}

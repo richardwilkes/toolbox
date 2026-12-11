@@ -34,8 +34,8 @@ type dirHandle struct {
 	path   string   // the directory's path, naming its files in errors, or "" for the working directory
 }
 
-// openDir opens the directory at path, relative to d unless it is absolute, as the OS resolves it from there rather
-// than by d's path joined to it, which may be too long for the OS, or d's own directory if path is "".
+// openDir opens the directory at path, relative to d unless absolute, or d's own directory if path is "". A relative
+// path is resolved from d itself, rather than by d's path joined to it, which may be too long for the OS.
 func (d dirHandle) openDir(path string) (dirHandle, error) {
 	if filepath.IsAbs(path) {
 		d = dirHandle{}
@@ -85,8 +85,8 @@ func (d dirHandle) openDir(path string) (dirHandle, error) {
 	return parent, nil
 }
 
-// do calls f with the descriptor of the directory held open, or AT_FDCWD if none is, and the path from there to name
-// in the directory, again if a signal interrupts it, as os does.
+// do calls f with the descriptor of the directory held open, or AT_FDCWD if none is, and the path from there to name,
+// retrying on EINTR as os does.
 func (d dirHandle) do(name string, f func(dirfd int, name string) error) error {
 	dirfd := unix.AT_FDCWD
 	if d.dir != nil {

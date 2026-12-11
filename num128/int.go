@@ -67,8 +67,7 @@ func IntFromFloat64(f float64) Int {
 		if f < minIntFloat {
 			return MinInt
 		}
-		// Convert the magnitude as a Uint, then negate: converting a negative float64 directly to uint64 is
-		// implementation-defined when the value is out of range and differs between amd64 and arm64.
+		// Converting a negative float64 to uint64 is implementation-dependent and differs between amd64 and arm64.
 		return Int(UintFromFloat64(-f)).Neg()
 	default:
 		if f > maxRepresentableIntFloat {
@@ -669,12 +668,12 @@ func (i *Int) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// Float64 implements json.Number. It always returns an error, as Int must never be emitted as a floating point value.
+// Float64 mirrors json.Number.Float64, but always returns an error, as Int must never be emitted as a float.
 func (i Int) Float64() (float64, error) {
 	return 0, errNoFloat64
 }
 
-// Int64 implements json.Number.
+// Int64 mirrors json.Number.Int64.
 func (i Int) Int64() (int64, error) {
 	if !i.IsInt64() {
 		return 0, errDoesNotFitInInt64

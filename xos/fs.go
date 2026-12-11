@@ -48,20 +48,17 @@ func FileIsReadable(path string) bool {
 	return false
 }
 
-// MoveFile moves src to dst, creating any missing parent directories of dst, which are removed again if it fails. It
-// uses rename, falling back, when src and dst are on different devices, to leaving what rename would: dst, even a
-// symlink, replaced by a copy of src that keeps its holes as far as both file systems can, with its modification time
-// and mode, and on Linux and macOS its owner and group, as far as the OS lets the copy be given them, and the extended
-// attributes and ACL CreateSafeFileWithMode keeps, or on Windows all else CreateSafeFileWithMode keeps, except any
-// alternate data streams, extended attributes, compression or sparseness dst's volume doesn't support, without the
-// setuid or setgid bit unless the copy has src's owner or group respectively, nor, unless it has src's group, any
-// permission for its group that others lack, or for others that src's group lacks, nor, if it can't be given src's
-// POSIX ACL, any for its group that the ACL's entry for src's group or any of its entries for a named user lacks, or
-// for others that any of its entries for a named user or group lacks, as its mask limits them, and src removed. src is
-// renamed aside before dst is replaced, so that if src can't be removed, both are left as they were. It errors if src,
-// or an existing dst, is not a regular file, or on Windows, if src is encrypted and dst is on another volume that can't
-// encrypt it. If src and dst are the same file, and on Windows the same stream of it, nothing is done, unless dst is
-// src's name in another case in the same directory, as on a file system that ignores case, which src is given.
+// MoveFile renames src to dst, replacing dst, even a symlink, and creating any missing parent directories of dst, which
+// are removed again if it fails. If dst is on another device, a copy of src made beside dst is renamed over dst and src
+// removed; src is first renamed aside, so that if it can't be removed, both are left as they were. The copy keeps src's
+// holes as far as both file systems can, its modification time and mode, and what CreateSafeFileWithMode keeps of a
+// file it replaces, except, on Windows, any alternate data streams, extended attributes, compression or sparseness
+// dst's volume doesn't support. It lacks the setuid or setgid bit unless it has src's owner or group respectively, and
+// its group and other permissions are limited as CreateSafeFileWithMode limits them when it can't give a file the
+// original's group or POSIX ACL. MoveFile fails if src, or an existing dst, is not a regular file, or on Windows, if
+// src is encrypted and dst's volume can't encrypt it. If src and dst are the same file, and on Windows the same stream
+// of it, nothing is done, unless dst is src's name in another case in the same directory, on a file system that ignores
+// case, to which src is renamed.
 func MoveFile(src, dst string) (err error) {
 	srcInfo, err := os.Stat(src)
 	if err != nil {
@@ -109,9 +106,9 @@ func MoveFile(src, dst string) (err error) {
 	return moveAcross(src, dst)
 }
 
-// isCaseRename reports whether dst, the same file as src, is src's name in another case, as a file system that ignores
-// case takes it, rather than another link to the file: either of them a symlink, which a rename could replace the file
-// with, or a hard link in another directory, for which Windows, unlike POSIX, would remove src's link.
+// isCaseRename reports whether dst, the same file as src, is src's name in another case on a file system that ignores
+// case, rather than another link to the file: a symlink, which a rename could put in the file's place, or a hard link
+// in another directory, for which Windows, unlike POSIX, would remove src's link.
 func isCaseRename(src, dst string) bool {
 	srcDir, srcName := splitName(src)
 	dstDir, dstName := splitName(dst)
@@ -190,10 +187,9 @@ func moveAcross(src, dst string) (err error) {
 	return nil
 }
 
-// copyFileTo copies the regular file src, which srcInfo describes, to a new file in dir named name, created by
-// createTemp, like src, with its data as copyData copies it, synced to disk, with srcInfo's modification time and mode,
-// and what copyMetadata gives it of src, without the setuid or setgid bit unless the copy has src's owner or group
-// respectively, nor the permissions limitGroup clears.
+// copyFileTo copies the regular file src, which srcInfo describes, to a new file name in dir, created by createTemp
+// like src and synced, with src's modification time and mode and what copyMetadata gives it, less the setuid or setgid
+// bit unless the copy has src's owner or group respectively, and the permissions limitGroup clears.
 func copyFileTo(src string, srcInfo fs.FileInfo, dir dirHandle, name string) (err error) {
 	s, err := os.Open(src)
 	if err != nil {
@@ -264,10 +260,9 @@ func copyFileTo(src string, srcInfo fs.FileInfo, dir dirHandle, name string) (er
 	return errs.Wrap(os.Chtimes(joinPath(dir.path, name), time.Time{}, srcInfo.ModTime()))
 }
 
-// copyData copies to the file to, which is empty, all that reading the file from gives, both being at offset 0,
-// leaving as holes in to, as far as its file system can, the ranges of from before the size its Stat reports that
-// nextData finds hold no data, rather than writing the zeros they read as. It seeks the files only to pass over such a
-// range, so that one that can't seek, in which nextData finds none, is copied as io.Copy would copy it.
+// copyData copies all that reading the file from gives to the empty file to, both being at offset 0, leaving as holes
+// in to, as far as its file system can, the ranges before from's Stat size that nextData finds hold no data. It seeks
+// only to pass over such a range, so a file that can't seek, in which nextData finds none, is copied as by io.Copy.
 func copyData(to, from *os.File) error {
 	fi, err := from.Stat()
 	if err != nil {
@@ -313,7 +308,7 @@ func copyData(to, from *os.File) error {
 			return err
 		}
 	}
-	// The rest of what reading from gives: nothing, unless its size isn't that of its data, as in /proc, or has changed.
+	// The rest of what reading from gives: nothing, unless its size isn't its data's, as in /proc, or has changed.
 	_, err = io.Copy(to, from)
 	return err
 }
@@ -323,19 +318,17 @@ func Copy(src, dst string) error {
 	return CopyWithMask(src, dst, 0o777)
 }
 
-// CopyWithMask copies src to dst, masking the permission bits of everything it creates with mask. src may be a
-// directory, regular file, or symlink. It is an error to copy a special file, such as a device or FIFO, a Windows
-// junction, or a Windows symlink whose relative target Windows can only create as absolute, such as one starting with
-// two separators, or whose absolute target isn't an NT path; a directory into its own subtree; a file onto a special
-// file; a subdirectory or nested file onto a symlink or junction already in the destination; or a symlink onto anything
-// it resolves through, such as its target, or on Windows, onto a stream of a file. A file is copied under a temporary
-// name beside the destination, or for a destination that is a symlink, beside the file it leads to, then renamed over
-// that, leaving the symlink in place, so a destination file is left as it was if the copy fails, and one that is
-// already the source file is left untouched. A file's copy keeps its holes as far as the source's and destination's
-// file systems can. A new file or directory gets the source's mode, masked, as the umask leaves it, while an existing
-// one keeps its mode, a file's as far as CreateSafeFileWithMode keeps it. Any missing parent directory of the
-// destination is created with 0o755, masked, with owner rwx, as the umask leaves it, and for a file or symlink, removed
-// again if the copy fails.
+// CopyWithMask copies src, a directory, regular file or symlink, to dst, masking the permission bits of everything it
+// creates with mask. It fails to copy a special file, such as a device or FIFO, a Windows junction, or a Windows
+// symlink whose relative target Windows can only create as absolute, such as one starting with two separators, or whose
+// absolute target isn't an NT path; a directory into its own subtree; a file onto a special file; a nested file or
+// directory onto a symlink or junction already in the destination; or a symlink onto anything it resolves through, such
+// as its target, or on Windows, onto a stream of a file. A file is copied, keeping its holes as far as both file
+// systems can, under a temporary name beside the destination, or beside the file a destination symlink leads to, then
+// renamed over that, so a failed copy leaves the destination file as it was, and one that is already src is left
+// untouched. A new file or directory gets src's mode, masked, as the umask leaves it, while an existing one keeps its
+// mode, a file's as far as CreateSafeFileWithMode keeps it. Any missing parent directory of dst is created with 0o755,
+// masked, with owner rwx, as the umask leaves it, and for a file or symlink, removed again if the copy fails.
 func CopyWithMask(src, dst string, mask fs.FileMode) error {
 	info, err := os.Lstat(src)
 	if err != nil {
@@ -500,9 +493,8 @@ func dirCopy(srcDir, dstDir string, srcMode, mask fs.FileMode) (err error) {
 			return errs.Wrap(err)
 		}
 	}
-	// An existing directory keeps its mode. A new one is created with owner rwx forced, so that children can be created
-	// in it even when the mask clears the owner's write or execute bits, then given the mode it was created with, as
-	// the umask left it, without those of them the masked mode lacks, as fileCopy does with owner write.
+	// An existing directory keeps its mode. A new one has owner rwx until its children are created, whatever the mask,
+	// then the mode the umask left it, less any of those bits the masked mode lacks.
 	if fi, statErr := os.Stat(dstDir); statErr != nil || !fi.IsDir() {
 		var undo func()
 		if undo, err = mkdirParents(dstDir, mask); err != nil {
@@ -593,10 +585,9 @@ func linkCopy(src, dst string, srcInfo fs.FileInfo, mask fs.FileMode) (err error
 			undo()
 		}
 	}()
-	// Create the link under a temporary name in dst's directory first, so dst is left in place if the link can't be
-	// created, as on Windows without the symlink privilege or Developer Mode. Then rename it over dst, which replaces a
-	// file or link in one step, matching the overwrite behavior of the regular-file path, removing dst first only if
-	// os.Rename can't replace it, as it can't a directory, or on Windows a link to one.
+	// The link is created under a temporary name first, so dst is left in place if it can't be, as on Windows without
+	// the symlink privilege or Developer Mode, then renamed over dst, which is removed first only if a rename can't
+	// replace it, as it can't a directory, or on Windows a link to one.
 	dirPath, name := splitName(dst)
 	var dir dirHandle
 	if dir, err = openDir(dirPath); err != nil {
@@ -621,9 +612,8 @@ func linkCopy(src, dst string, srcInfo fs.FileInfo, mask fs.FileMode) (err error
 	return nil
 }
 
-// resolvesThrough reports whether resolving path visits the file info describes, as a directory or link on the way,
-// including on the way to where a junction leads, or for one its server follows, where that ends, or as the file path
-// ends at. It fails if walkPath fails with a *lookupError, as it then can't tell what path leads through.
+// resolvesThrough reports whether the file info describes is among those walkPath visits in resolving path. It fails if
+// walkPath fails with a *lookupError, as it then can't tell what path leads through.
 func resolvesThrough(path string, info fs.FileInfo) (bool, error) {
 	found := false
 	_, _, err := walkPath(path, false, func(fi fs.FileInfo) bool {
@@ -638,43 +628,42 @@ func resolvesThrough(path string, info fs.FileInfo) (bool, error) {
 	return err == nil && found, nil
 }
 
-// lookupError is a failure of walkPath to look up something on the way, as the path it looks it up by is longer than
-// the OS takes, or absPath fails, as for a working directory it can't find.
+// lookupError is a failure of walkPath to look something up, as the path it looks it up by is longer than the OS takes,
+// or absPath fails, as for a working directory it can't find.
 type lookupError struct {
 	err error
 }
 
+// Error returns the message of the underlying error.
 func (e *lookupError) Error() string {
 	return e.err.Error()
 }
 
+// Unwrap returns the underlying error.
 func (e *lookupError) Unwrap() error {
 	return e.err
 }
 
-// walkPath follows path as the OS does, resolving its symlinks to the targets readLink gives, and applying each ".." to
-// the directory reached so far rather than lexically, which differ when a symlink precedes it. Windows, though, removes
-// ".." elements lexically, from path, unless it is in the \\?\ or \??\ form, which fails with one, and from each
-// relative symlink target, before following any symlink in them, failing if one in a target leads above the volume
-// root. It also applies a relative symlink target beneath a junction to the path through the junction rather than to
-// where the junction leads, which it finds by walking the junction's target as a path of its own. It follows a link
-// named with a stream suffix, such as "link.txt:s", by adding the suffix to the link's target. If mkdirs is true,
-// anything not found is taken to be a directory still to be created; otherwise, the walk fails, as the OS would, when
-// more of the path follows anything not found or known not to be a directory. A relative path is walked as the OS
-// walks it, from the working directory absPath gives for it, unless that is "", as on Windows: until a symlink's
-// absolute target restarts the walk at a root, what it finds is looked up from there, through ".." for what is above
-// it, rather than by its absolute path, which, unlike the OS, needs each directory from the root to be searchable. The
-// walk also fails, with a *lookupError, if absPath does, or if the path it looks something up by is longer than the OS
-// takes. visit, if not nil, is called with what is found at each step, links included, the steps through each
-// junction's target too, or for a junction its server follows, where that ends, the file itself for a last name with a
-// stream suffix, and for a relative path, the working directory, first, and each directory a ".." leads to above it, or
-// with nil if nothing is found, and stops the walk by returning true. Otherwise, the absolute, symlink-free path that
-// path leads to is returned, both named, with any junction in it left for the OS to follow, except one with a stream
-// suffix, and resolved, with every junction replaced by where it leads. A junction on a remote volume, which its server
-// follows, is taken as a directory. The walk fails once it has followed more than maxLinks links, and at the first of
-// them if tooManyLinks reports that path has more than the OS follows, unless visit is given, which is to see what path
-// leads through even then. On Windows, the walk is in the \\?\ form absPath gives, which keeps Win32 from stripping a
-// trailing dot or space from the last name of each path looked up.
+// walkPath follows path as the OS does, replacing each symlink with the target readLink gives and applying each ".." to
+// the directory reached so far rather than lexically. On Windows, absPath and readLink instead remove ".." lexically
+// from path and from each relative target, as Windows does, and the walk fails if one in a target leads above the
+// volume root. As Windows does, a relative target beneath a junction applies to the path through the junction, whose
+// own target is walked as a path of its own, and a link named with a stream suffix, such as "link.txt:s", leads to its
+// target with the suffix added. A junction on a remote volume, which its server follows, is taken as a directory. If
+// mkdirs is true, anything not found is taken to be a directory still to be created; otherwise, the walk fails, as the
+// OS would, where more of the path follows anything not found or known not to be a directory. A relative path is walked
+// from the working directory absPath gives, unless that is "": until an absolute target restarts the walk at a root,
+// each name is looked up from there, as by the OS, through ".." for what is above it, rather than by its absolute path,
+// which needs each directory from the root to be searchable. The walk fails with a *lookupError if absPath does or a
+// path it looks something up by is longer than the OS takes, and fails once it has followed more than maxLinks links,
+// or at the first if tooManyLinks reports that path has more than the OS follows, unless visit is given. visit, if not
+// nil, is called with what each step finds, or nil if nothing, and stops the walk by returning true: each name and
+// link, each step through a junction's target, or for a remote junction where it ends, the file itself for a last name
+// with a stream suffix, and for a relative path, first the working directory, then each directory a ".." leads to above
+// it. Unless stopped, the walk returns the absolute, symlink-free path that path leads to, both named, with each
+// junction but one with a stream suffix left for the OS to follow, and resolved, with every junction replaced by where
+// it leads. On Windows, it walks in the \\?\ form absPath gives, which keeps Win32 from stripping a trailing dot or
+// space from the last name of each path looked up.
 func walkPath(path string, mkdirs bool, visit func(fs.FileInfo) bool) (named, resolved string, err error) {
 	w := pathWalker{visit: visit, path: path, mkdirs: mkdirs}
 	return w.walkPath()
@@ -896,9 +885,9 @@ func (w *pathWalker) walk(dir, rest string, fromWD bool) (named, resolved string
 			}
 			continue
 		}
-		// readLink gives an absolute target with a leading separator, which restarts the walk at its root, from where the
-		// OS too looks up what follows. A relative one goes on from the link's directory, even if its first name looks
-		// like a drive, such as "C:x".
+		// readLink gives an absolute target with a leading separator, which restarts the walk at its root, from where
+		// the OS too looks up what follows. A relative one goes on from the link's directory, even if its first name
+		// looks like a drive, such as "C:x".
 		if target != "" && os.IsPathSeparator(target[0]) {
 			v := volumeName(target)
 			if v != "" {
@@ -980,8 +969,8 @@ func mkdirParents(path string, mask fs.FileMode) (undo func(), err error) {
 	return undo, nil
 }
 
-// chmodIfSupported changes the mode of the named path, treating an "operation not supported" error as success, since
-// some filesystems (e.g. certain SMB/CIFS mounts) don't support chmod and that shouldn't abort an otherwise-valid copy.
+// chmodIfSupported is os.Chmod, except that it ignores ENOTSUP and EOPNOTSUPP, as from file systems, such as some
+// SMB/CIFS mounts, that don't support chmod.
 func chmodIfSupported(name string, mode fs.FileMode) error {
 	if err := os.Chmod(name, mode); err != nil && !errors.Is(err, syscall.ENOTSUP) &&
 		!errors.Is(err, syscall.EOPNOTSUPP) {

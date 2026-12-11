@@ -104,11 +104,10 @@ func serveCatchingPanic(h http.Handler, w http.ResponseWriter, req *http.Request
 	return nil
 }
 
-// TestServerPanicAbortsResponse verifies that when a handler panics after committing a response or hijacking the
-// connection, or panics with http.ErrAbortHandler at any point, the server aborts the response by panicking with
-// http.ErrAbortHandler, as net/http does, rather than letting it complete as if whole. No 500 is sent after the
-// handler's own status, which the access log reports, or on a hijacked connection, and only a panic other than
-// http.ErrAbortHandler is logged as an error.
+// TestServerPanicAbortsResponse verifies that a panic after the response is committed or the connection hijacked, or a
+// panic with http.ErrAbortHandler at any point, makes the server abort the response by panicking with
+// http.ErrAbortHandler, as net/http does. No 500 follows the handler's own status, which the access log reports, or a
+// hijack, and only a panic other than http.ErrAbortHandler is logged as an error.
 func TestServerPanicAbortsResponse(t *testing.T) {
 	c := check.New(t)
 	for _, tc := range []struct {
@@ -173,9 +172,8 @@ func TestNewServerRequiresCertAndKeyTogether(t *testing.T) {
 	}
 }
 
-// TestServerRunReturnsServeError verifies that a serve-time failure (here, a TLS server pointed at non-existent
-// certificate files) is returned from Run itself, not merely stashed away for Error to report, and that the listener
-// Run opened is closed.
+// TestServerRunReturnsServeError verifies that a serve-time failure, here a TLS server's missing certificate files, is
+// returned by Run as well as by Error, and that the listener Run opened is closed.
 func TestServerRunReturnsServeError(t *testing.T) {
 	c := check.New(t)
 	var log bytes.Buffer
@@ -190,7 +188,6 @@ func TestServerRunReturnsServeError(t *testing.T) {
 
 	runErr := s.Run()
 	c.HasError(runErr)
-	// The same error must also be observable via Error.
 	c.Equal(runErr, s.Error())
 	l, err := net.Listen("tcp", s.ListenerAddress().String())
 	c.NoError(err, "the port must be free again")
@@ -400,10 +397,9 @@ func newTestServerWithWriteTimeout(c check.Checker, writeTimeout time.Duration, 
 	return s
 }
 
-// TestServerContextDeadlineFollowsWriteTimeout verifies that, when WriteTimeout is configured, the request context
-// handed to the handler carries a deadline of WriteTimeout anchored to the moment the request is received (which is
-// when net/http arms the socket's write deadline), not some later or earlier instant, and that without WriteTimeout no
-// deadline is added.
+// TestServerContextDeadlineFollowsWriteTimeout verifies that with WriteTimeout set, the handler's request context has a
+// deadline WriteTimeout after the request was received, when net/http arms the socket's write deadline, and that
+// without WriteTimeout it has none.
 func TestServerContextDeadlineFollowsWriteTimeout(t *testing.T) {
 	c := check.New(t)
 	for _, writeTimeout := range []time.Duration{200 * time.Millisecond, 0} {
@@ -422,16 +418,14 @@ func TestServerContextDeadlineFollowsWriteTimeout(t *testing.T) {
 			continue
 		}
 		c.True(gotOK, "handler context should have a deadline when WriteTimeout is set")
-		// The anchor is the request-start instant captured inside ServeHTTP, which falls within [before, after], so the
-		// deadline must fall within [before+WriteTimeout, after+WriteTimeout].
+		// The deadline is anchored at an instant within [before, after].
 		c.False(gotDeadline.Before(before.Add(writeTimeout)), "deadline anchored before the request was received")
 		c.False(gotDeadline.After(after.Add(writeTimeout)), "deadline anchored after the request completed")
 	}
 }
 
-// TestServerWriteTimeoutResetPerRequest verifies that the context deadline is derived fresh for each request rather
-// than drifting across requests, mirroring a reused keep-alive connection where net/http re-arms the socket write
-// deadline for every request.
+// TestServerWriteTimeoutResetPerRequest verifies that each request gets a fresh context deadline, as net/http re-arms
+// the write deadline for each request on a keep-alive connection.
 func TestServerWriteTimeoutResetPerRequest(t *testing.T) {
 	c := check.New(t)
 	const writeTimeout = 200 * time.Millisecond
@@ -448,14 +442,13 @@ func TestServerWriteTimeoutResetPerRequest(t *testing.T) {
 	s.ServeHTTP(&recordingWriter{}, httptest.NewRequest(http.MethodGet, "/", http.NoBody))
 
 	c.Equal(2, len(remaining))
-	// If the deadline drifted (anchored once and shared), the second request's remaining budget would be roughly a
-	// quarter of WriteTimeout after the sleep. A fresh per-request deadline leaves nearly the full budget.
+	// A deadline shared across requests would leave only about a quarter of WriteTimeout here.
 	c.True(remaining[1] > writeTimeout*3/4,
 		"second request should get a fresh WriteTimeout budget, got", remaining[1])
 }
 
-// TestServerWriteTimeoutCancelsSlowHandler verifies the deadline actually fires: a handler that outlives WriteTimeout
-// observes ctx.Done() with a DeadlineExceeded error rather than blocking indefinitely.
+// TestServerWriteTimeoutCancelsSlowHandler verifies that a handler outliving WriteTimeout sees its context end with
+// context.DeadlineExceeded.
 func TestServerWriteTimeoutCancelsSlowHandler(t *testing.T) {
 	c := check.New(t)
 	const writeTimeout = 100 * time.Millisecond

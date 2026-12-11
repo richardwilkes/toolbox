@@ -23,8 +23,7 @@ import (
 )
 
 const (
-	// kauthNone is KAUTH_UID_NONE and KAUTH_GID_NONE, which fchmod_extended takes as leaving the owner or group as
-	// it is.
+	// kauthNone is KAUTH_UID_NONE and KAUTH_GID_NONE, which fchmod_extended takes as leaving the owner or group as is.
 	kauthNone = uintptr(^uint32(0) - 100)
 	// keepFileMode is the mode, -1, that fchmod_extended takes as leaving the mode as it is.
 	keepFileMode = ^uintptr(0)
@@ -73,7 +72,7 @@ func keepACL(from, to *os.File) error {
 // keepXattrs and keepACL give them, through descriptors open on the symlinks themselves, having first given it the mode
 // 0o600, as its mode decides who may read them, for keepLinkMode to give it src's mode after.
 func keepLinkXattrs(d dirHandle, name, src string) error {
-	// Nor waiting for a writer, should src be a FIFO by now.
+	// Without waiting for a writer, should src be a FIFO by now.
 	from, err := dirHandle{}.OpenFile(src, os.O_RDONLY|unix.O_SYMLINK|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return err

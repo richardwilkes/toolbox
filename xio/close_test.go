@@ -86,9 +86,8 @@ func TestDiscardAndCloseIgnoringErrors(t *testing.T) {
 	}
 }
 
-// blockingReadCloser blocks in Read until released, simulating a source that stalls without delivering data or EOF.
-// Close releases a blocked Read only if closeReleasesRead is set; otherwise, as with a net/http client response body,
-// the Read stays blocked after Close returns.
+// blockingReadCloser stalls in Read until released. Close releases it only if closeReleasesRead is set; otherwise, as
+// with a net/http client response body, the Read stays blocked after Close returns.
 type blockingReadCloser struct {
 	releaseCh         chan struct{}
 	once              sync.Once
@@ -129,7 +128,6 @@ func TestDiscardAndCloseIgnoringErrors_TimeBound(t *testing.T) {
 		case <-time.After(5 * time.Second):
 		}
 		rc.release()
-		// The time bound must close the stalled reader and return, even if the Close doesn't interrupt the Read.
 		c.True(returned, "closeReleasesRead=%v", closeReleasesRead)
 		c.True(rc.closed.Load(), "closeReleasesRead=%v", closeReleasesRead)
 	}

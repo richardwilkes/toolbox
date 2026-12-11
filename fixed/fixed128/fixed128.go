@@ -69,10 +69,9 @@ func FromInteger[T fixed.Dx, FROM xmath.Integer](value FROM) Int[T] {
 }
 
 // FromFloat creates a new value. The float is first rounded to the significant decimal digits its type reliably holds
-// (15 for a float64, 6 for a float32), so that representation and arithmetic noise is not truncated into the result:
-// 0.29 becomes 0.29 rather than 0.28. The rounded value is then truncated, so 0.299 becomes 0.29 at two decimal places.
-// A value whose magnitude is too large for the type to hold saturates to Maximum() or Minimum(), as an infinity does;
-// NaN converts to 0.
+// (15 for a float64, 6 for a float32), so that representation noise is not truncated into the result (0.29 becomes
+// 0.29, not 0.28), and then truncated. A value too large for the type, including an infinity, saturates to Maximum() or
+// Minimum(); NaN converts to 0.
 func FromFloat[T fixed.Dx, FROM xmath.Float](value FROM) Int[T] {
 	f := float64(value)
 	switch {
@@ -122,8 +121,7 @@ func FromString[T fixed.Dx](str string) (Int[T], error) {
 	places := MaxDecimalDigits[T]()
 	var tooBig bool
 	if hasExponent {
-		// An exponent isn't strictly valid input, but apply it anyway. ParseInt clamps one too large for an int64,
-		// which still yields the right result.
+		// On a range error, exp is the int64 bound of the same sign, which shiftDecimal handles like any huge exponent.
 		exp, err := strconv.ParseInt(exponent, 10, 64)
 		if err != nil && !errors.Is(err, strconv.ErrRange) {
 			return Int[T]{}, errs.Newf("invalid value: %s", str)
@@ -155,8 +153,7 @@ func FromString[T fixed.Dx](str string) (Int[T], error) {
 	if neg {
 		value.Neg(value)
 	}
-	// num128.IntFromBigInt saturates silently, so check the range here to report it. Once saturated, an out-of-range
-	// value is indistinguishable from one that equals the bound.
+	// num128.IntFromBigInt saturates silently, so check the range first to report it.
 	if value.Cmp(num128.MaxInt.AsBigInt()) > 0 || value.Cmp(num128.MinInt.AsBigInt()) < 0 {
 		return Int[T]{data: num128.IntFromBigInt(value)}, errs.Newf("value out of range: %s", str)
 	}
@@ -287,10 +284,10 @@ func (f Int[T]) Sub(value Int[T]) Int[T] {
 	return Int[T]{data: f.data.Sub(value.data)}
 }
 
-// Mul multiplies this value by the passed-in value, returning a new value.
+// Mul multiplies this value by the passed-in value, returning a new value. A result too large for the type saturates to
+// Maximum() or Minimum().
 func (f Int[T]) Mul(value Int[T]) Int[T] {
-	// When both operands fit in 64 bits, their product fits in 128 bits, so the fast num128 path cannot overflow.
-	// Otherwise the f.data*value.data intermediate could silently wrap, so compute it exactly in big.Int and saturate.
+	// The product cannot wrap when both operands fit in 64 bits, so only larger ones need big.Int.
 	if fitsInInt64(f.data) && fitsInInt64(value.data) {
 		return Int[T]{data: f.data.Mul(value.data).Div(multiplier[T]())}
 	}
@@ -298,10 +295,10 @@ func (f Int[T]) Mul(value Int[T]) Int[T] {
 	return saturatedFromBig[T](product.Quo(product, multiplier[T]().AsBigInt()))
 }
 
-// Div divides this value by the passed-in value, returning a new value.
+// Div divides this value by the passed-in value, returning a new value. A result too large for the type saturates to
+// Maximum() or Minimum().
 func (f Int[T]) Div(value Int[T]) Int[T] {
-	// When f fits in 64 bits, the f.data*multiplier intermediate fits in 128 bits (multiplier < 2^54), so the fast
-	// num128 path cannot overflow. Otherwise that intermediate could silently wrap, so compute exactly and saturate.
+	// f.data*multiplier cannot wrap when f fits in 64 bits (multiplier < 2^54), so only a larger f needs big.Int.
 	if fitsInInt64(f.data) {
 		return Int[T]{data: f.data.Mul(multiplier[T]()).Div(value.data)}
 	}
@@ -489,6 +486,7 @@ func (f Int[T]) StringWithSign() string {
 	return f.String()
 }
 
+// String implements fmt.Stringer.
 func (f Int[T]) String() string {
 	mult := multiplier[T]()
 	integer := f.data.Div(mult)

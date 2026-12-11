@@ -169,8 +169,7 @@ func createARGBData(img image.Image, iconType [4]byte) (*iconInfo, error) {
 		nrgba = image.NewNRGBA(bounds)
 		draw.Draw(nrgba, bounds, img, bounds.Min, draw.Src)
 	}
-	// Walk the actual pixel grid via Bounds/PixOffset rather than the raw Pix slice. A sub-image's Stride does not
-	// match its width and its Pix starts at a non-zero offset, so indexing Pix linearly would read the wrong bytes.
+	// Index each row via PixOffset, as a sub-image's Stride can exceed its row width.
 	bounds := nrgba.Bounds()
 	size := bounds.Dx() * bounds.Dy()
 	a := make([]byte, size)

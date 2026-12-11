@@ -145,11 +145,10 @@ func TestGZipWrapUnwrapReachesDeadlines(t *testing.T) {
 	c.Equal(deadline, underlying.writeDeadline)
 }
 
-// TestGZipWrapSniffsOnlyUnsetContentType verifies that a handler which writes a body but never sets a Content-Type
-// still gets a correctly sniffed one, while a Content-Type the handler set is kept even when the sniffed type would
-// differ, and a nil Content-Type or a Transfer-Encoding, either of which turns off sniffing in net/http, leaves it
-// unset. Once Content-Encoding: gzip is set, net/http stops sniffing (Go issue #31753), so the wrapper must sniff the
-// uncompressed body before installing gzip, using the first 512 bytes as net/http does, not only the first write.
+// TestGZipWrapSniffsOnlyUnsetContentType verifies that, as net/http does not sniff once Content-Encoding is set, the
+// wrapper sniffs a missing Content-Type from the first 512 bytes of the uncompressed body, not just the first write. A
+// Content-Type the handler set is kept, and a nil Content-Type or a Transfer-Encoding, either of which turns off
+// sniffing in net/http, leaves it unset.
 func TestGZipWrapSniffsOnlyUnsetContentType(t *testing.T) {
 	c := check.New(t)
 	const body = "<!DOCTYPE html><html><head><title>hi</title></head><body>hello</body></html>"
@@ -292,10 +291,9 @@ func TestGZipWrapServesRangesUncompressed(t *testing.T) {
 	}
 }
 
-// TestGZipWrapAcceptEncodingNegotiation verifies that the Accept-Encoding header is parsed per RFC 7231: q-values are
-// honored (an explicit gzip;q=0 refusal is not compressed), gzip is matched only as a whole coding (not as a substring
-// of x-gzip), and a wildcard makes gzip acceptable only when gzip is not explicitly refused. Every response, compressed
-// or not, carries Vary: Accept-Encoding so caches do not serve one client's encoding to another.
+// TestGZipWrapAcceptEncodingNegotiation verifies that q-values are honored, gzip matches only as a whole coding, and a
+// wildcard accepts gzip unless gzip is explicitly refused, and that every response carries Vary: Accept-Encoding so
+// caches do not serve one client's encoding to another.
 func TestGZipWrapAcceptEncodingNegotiation(t *testing.T) {
 	c := check.New(t)
 	for _, tc := range []struct {
@@ -521,10 +519,9 @@ func TestGZipWrapLeadingEmptyWriteStillCompresses(t *testing.T) {
 	c.Equal("hello after empty", string(data))
 }
 
-// TestGZipWrapInterimResponse verifies that a 1xx interim response is forwarded without committing the gzip decision,
-// so a body-bearing final status that follows is still compressed, and that one arriving after the final status is
-// dropped, as net/http drops it. A recordingWriter is used because httptest's recorder does not model a real server's
-// interim-response handling (it commits the first status code it sees).
+// TestGZipWrapInterimResponse verifies that a 1xx interim response is forwarded without committing, so a body-bearing
+// final status that follows is still compressed, and that one after the final status is dropped, as net/http drops it.
+// It uses a recordingWriter, as httptest.ResponseRecorder commits the first status it sees.
 func TestGZipWrapInterimResponse(t *testing.T) {
 	c := check.New(t)
 	for _, tc := range []struct {
@@ -567,8 +564,7 @@ func TestGZipWrapPanicsOnInvalidStatus(t *testing.T) {
 	c.False(reached, "the handler must not run past an invalid WriteHeader call")
 }
 
-// TestGZipWrapFlush verifies that the wrapped writer exposes http.Flusher and that a flush both pushes the buffered
-// compressed data out and propagates to the underlying writer, which is what lets Server-Sent Events reach the client.
+// TestGZipWrapFlush verifies that a flush writes out the compressed data and reaches the underlying http.Flusher.
 func TestGZipWrapFlush(t *testing.T) {
 	c := check.New(t)
 	ran := false
@@ -649,16 +645,15 @@ func TestGZipWrapFlushUnsupportedUnderlying(t *testing.T) {
 		f, ok := w.(http.Flusher)
 		c.True(ok)
 		if ok {
-			f.Flush() // Must not panic even though the underlying writer cannot flush.
+			f.Flush()
 		}
 	}))
 	handler.ServeHTTP(&plainWriter{}, gzipAcceptingRequest())
 	c.True(ran)
 }
 
-// TestGZipWrapHijack verifies that a hijack is delegated to the underlying http.Hijacker, that a status and body the
-// handler wrote first are passed on before the hijack, as net/http sends a status before handing over the connection,
-// and that nothing is sent on the hijacked connection afterward.
+// TestGZipWrapHijack verifies that a hijack reaches the underlying http.Hijacker, that a status and body the handler
+// wrote first are sent before it, as net/http sends such a status, and that nothing is sent afterward.
 func TestGZipWrapHijack(t *testing.T) {
 	c := check.New(t)
 	for _, tc := range []struct {

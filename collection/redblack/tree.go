@@ -110,12 +110,10 @@ func (t *Tree[K, V]) walk(n *node[K, V], reverse bool, visitorFunc func(key K, v
 			case t.contains(n):
 				next = n.step(reverse)
 			case reverse:
-				// Remove takes the first node with a matching key, so any others with n's key follow it and have been
-				// passed.
+				// Remove takes the first node with n's key, so any others follow it and have been passed.
 				next = t.root.floor(t.compare, n.key, false)
 			default:
-				// Remove takes the first node with a matching key, so any others with n's key follow it and have yet
-				// to be reached.
+				// Remove takes the first node with n's key, so any others follow it and have yet to be reached.
 				next = t.root.ceiling(t.compare, n.key)
 			}
 		}
@@ -251,8 +249,7 @@ func (t *Tree[K, V]) Remove(key K) {
 		return
 	}
 	if n.left != nil && n.right != nil {
-		// Swap places with the successor, rather than swapping keys and values, so that a traversal holding either node
-		// still holds the same key and value.
+		// Swap positions rather than keys and values, so a traversal holding either node keeps the same key and value.
 		t.swapWithSuccessor(n)
 	}
 	child := n.left

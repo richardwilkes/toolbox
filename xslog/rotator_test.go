@@ -103,7 +103,6 @@ func TestRotatorPrunesStaleBackupsOnShrink(t *testing.T) {
 	}
 	c.NoError(r.Close())
 
-	// The retained backups (1..maxBackups) must exist and the stale higher-numbered ones must be gone.
 	for i := 1; i <= priorBackups; i++ {
 		_, err := os.Stat(fmt.Sprintf("%s-%d%s", path, i, xslog.LogFileExt))
 		if i <= maxBackups {
@@ -153,8 +152,7 @@ func TestRotatorOversizedWrite(t *testing.T) {
 	c := check.New(t)
 	c.NotNil(r)
 
-	// A single write larger than MaxSize must succeed without looping forever. The watchdog makes a regression fail
-	// fast instead of hanging the suite.
+	// A single write larger than MaxSize must not loop forever; the watchdog turns a hang into a failure.
 	big := bytes.Repeat([]byte("a"), maxSize*3)
 	var n int
 	done := make(chan error, 1)
@@ -172,7 +170,6 @@ func TestRotatorOversizedWrite(t *testing.T) {
 	}
 	c.NoError(r.Close())
 
-	// The oversized record should have been written in full to the primary log file.
 	fi, err := os.Stat(path + xslog.LogFileExt)
 	c.NoError(err)
 	c.Equal(int64(len(big)), fi.Size())
@@ -193,7 +190,7 @@ func TestRotatorDefaults(t *testing.T) {
 	r.Normalize()
 	c := check.New(t)
 	c.Equal(filepath.Join(xos.AppLogDir(true), xos.AppCmdName+xslog.LogFileExt), r.Path)
-	c.Equal(int64(10*1024*1024), r.MaxSize) //
+	c.Equal(int64(10*1024*1024), r.MaxSize)
 	c.Equal(1, r.MaxBackups)
 	c.Equal(os.FileMode(0o644), r.FileMode)
 	c.Equal(os.FileMode(0o755), r.DirMode)

@@ -27,8 +27,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// TestSafeFilePreservesExistingPOSIXMetadata verifies that committing a SafeFile over an existing file keeps its owner
-// and group, as far as the process may give them, its extended attributes, and on macOS its ACL.
 func TestSafeFilePreservesExistingPOSIXMetadata(t *testing.T) {
 	c := check.New(t)
 	filename := filepath.Join(c.TempDir(), "keep.txt")

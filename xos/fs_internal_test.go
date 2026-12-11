@@ -59,12 +59,8 @@ func TestCopyKeepsHoles(t *testing.T) {
 // TestMoveAcrossDevicesActsAsRename verifies that MoveFile's fallback for src and dst on different devices, run here on
 // one, leaves what a rename would: dst, even a symlink, replaced by src, even a symlink, with its holes, modification
 // time, mode, owner and group, and what metadataOf reports of it, and src gone, or if src can't be removed, or dst
-// replaced, both as they were, leaving nothing else behind. Only if src has a group the process can't give dst does dst
-// have another, with no permission for it that others lack, but for the mask of a POSIX ACL in its mode, if src has
-// one that dst can be given, as the ACL's entry for that group grants it none, nor any for others that src's group
-// lacks, as its members are among them for dst. If dst can't be given src's ACL, its group permission bits, then not
-// the ACL's mask, lack those that the ACL's entry for its group or for a named user lacks, and its other permission
-// bits those that the ACL's entry for a named user lacks, as the mask limits each.
+// replaced, both as they were, leaving nothing else behind. Where dst can't be given src's group or POSIX ACL, its
+// group and other permissions must be limited as MoveFile documents.
 func TestMoveAcrossDevicesActsAsRename(t *testing.T) {
 	modTime := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
 	setIDs := fs.ModeSetuid | fs.ModeSetgid
@@ -77,8 +73,8 @@ func TestMoveAcrossDevicesActsAsRename(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name       string
-		dst        string      // What dst is before the move: "" for nothing, "file", or "link", a symlink to other.txt.
-		src        string      // If not "", the name moveAcross is given src by, from its directory as working directory.
+		dst        string      // What dst starts as: "" for nothing, "file", or "link", a symlink to other.txt.
+		src        string      // If not "", the name moveAcross is given src by, relative to src's directory.
 		acl        string      // If not "", the POSIX ACL dst must have, src having what giveGroupACL gives it.
 		umask      int         // If not 0, the umask the move is made under.
 		mode       fs.FileMode // The mode src, or the file it leads to, is given.
@@ -88,7 +84,7 @@ func TestMoveAcrossDevicesActsAsRename(t *testing.T) {
 		foreign    bool        // Whether src has what ForeignGroupDir gives it, a group the process may not give.
 		metadata   bool        // Whether src is given what giveMetadata gives it.
 		locked     bool        // Whether dst's directory is given what denyRemoving gives it.
-		pinned     bool        // Whether dst is given what giveMetadata gives it, which, with locked, keeps it in place.
+		pinned     bool        // Whether dst has what giveMetadata gives it, which, with locked, keeps it in place.
 		before1809 bool        // Whether withoutDispositionInfoEx removes files as Windows before 10 1809 does.
 		stuck      bool        // Whether src is in a directory it can't be removed from.
 		sparse     bool        // Whether src has a hole of holeSize bytes, then its data again.
@@ -163,7 +159,7 @@ func TestMoveAcrossDevicesActsAsRename(t *testing.T) {
 			acl:      "user::r--,user:1:r--,group::r--,mask::r--,other::r--",
 		},
 		{
-			// The ACL's mask, as which the mode has rw- for the group, grants it more than the ACL's entry for it.
+			// The ACL's mask, which mode 0o666 makes rw-, grants the group more than the ACL's entry for it.
 			name:    "with an ACL, of a group the process isn't in, onto a file system without ACLs",
 			mode:    0o666,
 			foreign: true,
@@ -179,7 +175,7 @@ func TestMoveAcrossDevicesActsAsRename(t *testing.T) {
 			noACL: true,
 			want:  0o644,
 		},
-		// The ACL's entry for user 1, who may be in src's group, grants nothing, though the one for that group grants r--.
+		// The ACL's entry for user 1, who may be in src's group, grants nothing, though that group's grants r--.
 		{
 			name:     "with an ACL that grants a user less than its group, onto a file system without ACLs",
 			mode:     0o640,
@@ -395,9 +391,8 @@ func TestMoveAcrossDevicesActsAsRename(t *testing.T) {
 }
 
 // TestSafeFileKeepsMetadataOfFileCreatedDuringCommit verifies that a SafeFile created where there was no file, then
-// committed over a file created during Commit, once Commit found no file there to give the temporary file the metadata
-// of, gets that file's mode, and what metadataOf reports of it too, including, on Windows, its compression and
-// sparseness, even if the SafeFile was created read-only.
+// committed over one created during Commit after keepMetadata found none, gets that file's mode and what metadataOf
+// reports of it, even if the SafeFile was created read-only.
 func TestSafeFileKeepsMetadataOfFileCreatedDuringCommit(t *testing.T) {
 	// Read-only too, as the temporary file then is, though Windows lets no stream of a read-only file be created, nor
 	// Linux or macOS such a file be given an extended attribute like the one giveMetadata gives.

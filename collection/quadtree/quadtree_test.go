@@ -361,7 +361,7 @@ func TestTreeSubdivision(t *testing.T) {
 
 	// Add enough nodes in a small area to force subdivision
 	for i := range quadtree.DefaultQuadTreeThreshold + 10 {
-		x := 50 + float32(i%8)*1.5 // Spread nodes in a small area
+		x := 50 + float32(i%8)*1.5
 		y := 50 + float32(i/8)*1.5
 		n := newNode(x, y, 1, 1)
 		q.Insert(n)
@@ -483,11 +483,11 @@ func TestComplexTreeOperations(t *testing.T) {
 	checkFound(q.FindContainsRect(smallRect), func(n *node) bool { return n.Contains(smallRect) })
 
 	containedBy := q.FindContainedByRect(geom.NewRect(0, 0, 500, 500))
-	c.Equal(200, len(containedBy)) // All nodes should be contained
+	c.Equal(200, len(containedBy))
 
 	removeCount := 0
 	for i, n := range nodes {
-		if i%3 == 0 { // Remove every third node
+		if i%3 == 0 {
 			q.Remove(n)
 			removeCount++
 		}

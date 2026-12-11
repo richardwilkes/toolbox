@@ -42,8 +42,8 @@ func giveMetadata(t *testing.T, path string) bool {
 }
 
 // giveLinkMetadata gives the symlink at path itself what a new one lacks: testLinkXattr, unless the process isn't root
-// on Linux, which only then lets a symlink be given it, what giveLinkACL gives it, the mode 0o750, which only macOS
-// lets a symlink have, and the modification time modTime.
+// on Linux, which lets only root give it; what giveLinkACL gives; the mode 0o750, which only macOS lets a symlink have;
+// and the modification time modTime.
 func giveLinkMetadata(t *testing.T, path string, modTime time.Time) {
 	t.Helper()
 	if err := unix.Lsetxattr(path, testLinkXattr, []byte("kept"), 0); err != nil &&

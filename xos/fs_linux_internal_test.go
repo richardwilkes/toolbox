@@ -221,7 +221,7 @@ func inOwnMountNamespace(t *testing.T) bool {
 	}
 	cmd := exec.Command(os.Args[0], "-test.run="+strings.Join(names, "/"), "-test.v")
 	cmd.Env = append(os.Environ(), ownMountNamespaceEnv+"=1")
-	// Which Go also makes the mounts in private, so that no change made there is seen elsewhere.
+	// In a new mount namespace, whose mounts Go also makes private, so that no change made there is seen elsewhere.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Unshareflags: syscall.CLONE_NEWNS}
 	out, err := cmd.CombinedOutput()
 	switch {

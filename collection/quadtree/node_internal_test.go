@@ -23,8 +23,6 @@ type boundsNode struct {
 
 func (n boundsNode) Bounds() geom.Rect { return n.Rect }
 
-// TestSplitQuadrants verifies that splitting a node produces four correctly-sized quadrants, and that a node whose
-// halves would not be smaller does not split.
 func TestSplitQuadrants(t *testing.T) {
 	c := check.New(t)
 
@@ -90,9 +88,8 @@ func TestSplitQuadrants(t *testing.T) {
 	}
 }
 
-// TestStrandedNodesDoNotCountTowardRebuild verifies that a node a rebuild leaves outside the root, here one on the
-// root's edge whose width is too small to register at its X, counts toward the next rebuild neither while present nor
-// once removed.
+// TestStrandedNodesDoNotCountTowardRebuild checks that a node a rebuild leaves outside the root, here one on the
+// root's edge too thin to register at its X, counts toward the next rebuild neither while present nor once removed.
 func TestStrandedNodesDoNotCountTowardRebuild(t *testing.T) {
 	c := check.New(t)
 	q := &QuadTree[*boundsNode]{Threshold: MinQuadTreeThreshold}
@@ -117,8 +114,6 @@ func TestStrandedNodesDoNotCountTowardRebuild(t *testing.T) {
 	c.True(q.root != root, "not rebuilt")
 }
 
-// TestThresholdAppliesToExistingCells verifies that a cell built before a change to QuadTree.Threshold splits by the
-// new value.
 func TestThresholdAppliesToExistingCells(t *testing.T) {
 	c := check.New(t)
 	q := &QuadTree[boundsNode]{}
@@ -143,8 +138,6 @@ func TestThresholdAppliesToExistingCells(t *testing.T) {
 	c.True(len(leaf.contents) <= MinQuadTreeThreshold, "leaf holds %d nodes", len(leaf.contents))
 }
 
-// TestGrowingContentRebuildsRarely verifies that nodes inserted ever further past the root's bounds trigger a number of
-// rebuilds logarithmic in the number of nodes, rather than one every Threshold+1 nodes.
 func TestGrowingContentRebuildsRarely(t *testing.T) {
 	c := check.New(t)
 	q := &QuadTree[boundsNode]{}
@@ -161,23 +154,19 @@ func TestGrowingContentRebuildsRarely(t *testing.T) {
 	c.True(rebuilds <= 8, "%d rebuilds", rebuilds)
 }
 
-// TestStraddlingContentsAccumulate verifies the degenerate-input behavior described on splitIfNeeded and QuadTree:
-// objects straddling a cell's center line fit none of the children, so they pile into a single cell that cannot
-// subdivide further, and queries over that cell still return correct results.
+// TestStraddlingContentsAccumulate pins the degenerate-input behavior described on QuadTree.
 func TestStraddlingContentsAccumulate(t *testing.T) {
 	c := check.New(t)
 
 	const threshold = 4
 	n := &node[boundsNode]{rect: geom.NewRect(0, 0, 100, 100)}
-	// Every object is centered on the cell's center (50, 50), so none can descend into a child regardless of count.
+	// Every object is centered on the cell's center (50, 50), so none can descend into a child.
 	const count = 3 * threshold
 	for i := range count {
 		half := float32(i + 1)
 		n.insert(boundsNode{Rect: geom.NewRect(50-half, 50-half, 2*half, 2*half)}, threshold)
 	}
 
-	// The cell subdivided once (it is no longer a leaf), but every object stayed behind, so the children are empty
-	// leaves and contents holds them all.
 	c.False(n.isLeaf())
 	c.Equal(count, len(n.contents))
 	for _, child := range n.children {
@@ -185,6 +174,5 @@ func TestStraddlingContentsAccumulate(t *testing.T) {
 		c.Equal(0, len(child.contents))
 	}
 
-	// Despite the degeneracy, a query over the cell still returns every matching object.
 	c.Equal(count, len(n.findContainsPoint(geom.NewPoint(50, 50), nil)))
 }

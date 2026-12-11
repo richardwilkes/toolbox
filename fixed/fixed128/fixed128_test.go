@@ -24,8 +24,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// TestFromStringLeadingPlus verifies that a leading "+" with an empty integer part (e.g. "+.5") is accepted, as
-// fixed64.FromString accepts it, rather than failing the underlying big.Int parse.
+// TestFromStringLeadingPlus verifies that a leading "+" is accepted, even before an empty integer part, as in fixed64.
 func TestFromStringLeadingPlus(t *testing.T) {
 	c := check.New(t)
 	for _, tc := range []struct {
@@ -42,15 +41,13 @@ func TestFromStringLeadingPlus(t *testing.T) {
 		c.NoError(err, tc.in)
 		c.Equal(tc.want, v.String(), tc.in)
 
-		// The 64- and 128-bit implementations must agree on these inputs.
 		v64, err64 := fixed64.FromString[fixed.D2](tc.in)
 		c.NoError(err64, tc.in)
 		c.Equal(v64.String(), v.String(), tc.in)
 	}
 }
 
-// TestMulDivSaturate verifies that Mul and Div saturate to Maximum/Minimum when the result overflows 128 bits, rather
-// than silently wrapping the intermediate product.
+// TestMulDivSaturate verifies that Mul and Div saturate when the result overflows 128 bits.
 func TestMulDivSaturate(t *testing.T) {
 	c := check.New(t)
 	maximum := fixed128.Maximum[fixed.D2]()
@@ -60,13 +57,12 @@ func TestMulDivSaturate(t *testing.T) {
 	half := fixed128.FromStringForced[fixed.D2]("0.5")
 	negHalf := fixed128.FromStringForced[fixed.D2]("-0.5")
 
-	// Mul overflow saturates to the correct extreme based on sign.
 	c.Equal(maximum, maximum.Mul(two))
 	c.Equal(minimum, minimum.Mul(two))
 	c.Equal(minimum, maximum.Mul(negTwo))
 	c.Equal(maximum, minimum.Mul(negTwo))
 
-	// Div by a magnitude < 1 magnifies and can overflow; it must saturate too.
+	// Dividing by a magnitude below 1 can overflow.
 	c.Equal(maximum, maximum.Div(half))
 	c.Equal(minimum, minimum.Div(half))
 	c.Equal(minimum, maximum.Div(negHalf))
@@ -496,8 +492,8 @@ func TestAs(t *testing.T) {
 	testAs[fixed.D5](t)
 	testAs[fixed.D6](t)
 
-	// The float64 nearest this lies halfway between two float32 values, so converting that float64 rounds a second time,
-	// to the even neighbor rather than the nearer one.
+	// The float64 nearest this lies halfway between two float32 values, so converting that float64 rounds a second
+	// time, to the even neighbor rather than the nearer one.
 	c := check.New(t)
 	c.Equal(float32(17.4275), fixed128.FromStringForced[fixed.D14]("17.42750072479248").AsFloat[float32]())
 }
@@ -566,7 +562,6 @@ func testCheckedAs[T fixed.Dx](t *testing.T) {
 	c.NoError(err)
 	c.True(floatResult > 42.4 && floatResult < 42.6)
 
-	// Values whose shortest float representation uses an exponent should still convert
 	million := fixed128.FromInteger[T](1000000)
 	floatResult, err = million.AsFloatChecked[float64]()
 	c.NoError(err)
@@ -785,8 +780,8 @@ func testFloorCeilRoundExtremes[T fixed.Dx](t *testing.T) {
 	c.True(fixed128.Maximum[T]().Round().LessThanOrEqual(fixed128.Maximum[T]()))
 }
 
-// TestOutOfRangeSaturates verifies that a value too large for the type converts to Maximum/Minimum rather than 0, and
-// that an infinity or NaN does not panic. big.Float.SetFloat64 panics on NaN, and an infinity used to become 0.
+// TestOutOfRangeSaturates verifies that FromFloat saturates a value too large for the type, including an infinity, and
+// converts NaN to 0 without panicking.
 func TestOutOfRangeSaturates(t *testing.T) {
 	testOutOfRangeSaturates[fixed.D1](t)
 	testOutOfRangeSaturates[fixed.D2](t)
@@ -809,8 +804,8 @@ func testOutOfRangeSaturates[T fixed.Dx](t *testing.T) {
 	c.Equal(fixed128.FromInteger[T](3), fixed128.FromFloat[T](3.0))
 }
 
-// TestFromStringOutOfRangeReportsAndSaturates verifies that FromString reports a value beyond what the type can hold.
-// num128 saturates silently, so such a string used to come back as the bound with no error.
+// TestFromStringOutOfRangeReportsAndSaturates verifies that FromString reports an out-of-range value while returning
+// the saturated bound.
 func TestFromStringOutOfRangeReportsAndSaturates(t *testing.T) {
 	c := check.New(t)
 	maximum := fixed128.Maximum[fixed.D4]()
@@ -835,7 +830,7 @@ func TestFromStringOutOfRangeReportsAndSaturates(t *testing.T) {
 		c.Equal(tc.want, fixed128.FromStringForced[fixed.D4](tc.str), "%q forced", tc.str)
 	}
 
-	// Rejecting a huge number takes time linear in its length; parsing it with big.Int first took seconds.
+	// A huge number is rejected without big.Int's quadratic parse.
 	start := time.Now()
 	huge, hugeErr := fixed128.FromString[fixed.D4](strings.Repeat("9", 2_000_000))
 	elapsed := time.Since(start)

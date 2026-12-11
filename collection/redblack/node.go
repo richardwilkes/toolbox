@@ -42,8 +42,7 @@ func (n *node[K, V]) find(compareFunc func(a, b K) int, key K) *node[K, V] {
 	case result > 0:
 		return n.right.find(compareFunc, key)
 	default:
-		// Always return the left-most one in the case of multiple matches. Duplicates may be anywhere within the left
-		// subtree, not just along the left-child chain, so search it recursively.
+		// Return the leftmost match; duplicates may lie anywhere in the left subtree, so search it recursively.
 		if leftMost := n.left.find(compareFunc, key); leftMost != nil {
 			return leftMost
 		}

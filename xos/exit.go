@@ -43,9 +43,8 @@ type exitFunction struct {
 }
 
 // EnsureAtSignalHandlersAreInstalled installs the SIGINT and SIGTERM handlers if they are not already installed. The
-// first such signal removes these handlers and calls Exit with ExitCodeForSIGINT or ExitCodeForSIGTERM, so a repeated
-// signal normally gets the signal's default action, terminating the program immediately without running the remaining
-// exit functions. RunAtExit calls this automatically.
+// first such signal removes them and calls Exit with ExitCodeForSIGINT or ExitCodeForSIGTERM, so a repeated signal
+// normally terminates the program without running the remaining exit functions. RunAtExit calls this automatically.
 func EnsureAtSignalHandlersAreInstalled() {
 	exitLock.Lock()
 	defer exitLock.Unlock()
@@ -85,9 +84,8 @@ func CancelRunAtExit(id int) {
 }
 
 // Exit runs the registered exit functions in reverse registration order, then exits the program with the given status.
-// If an exit is already in progress, a call from another goroutine blocks forever, while a recursive call from within
-// an exit function panics; that panic is caught and reported by the exit handling, which then proceeds as normal.
-// Changes to the registered functions after Exit has been called have no effect.
+// If an exit is already in progress, a call from another goroutine blocks forever, while a recursive call from an exit
+// function panics, which is reported like any other panic in an exit function before the exit proceeds.
 func Exit(status int) {
 	var f []func()
 	exitLock.Lock()

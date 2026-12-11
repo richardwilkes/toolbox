@@ -19,16 +19,16 @@ import (
 	"github.com/richardwilkes/toolbox/v2/xos"
 )
 
-// TID is a unique identifier similar to a v4 UUID, but shorter: a kind character followed by 96 bits of entropy, for
-// 17 URL-safe characters in all.
+// TID is a unique identifier similar to a v4 UUID, but shorter: a kind character followed by 96 bits of entropy, for 17
+// URL-safe characters in all.
 type TID string
 
 // KindAlphabet is the set of characters permitted as the kind (first character) of a TID. The kind has no intrinsic
 // meaning, but can be used to distinguish different types of ids.
 const KindAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
-// bodyAlphabet is the unpadded URL-safe base64 alphabet, which the 16 characters after the kind must come from.
-// It is checked directly rather than by decoding, since the base64 decoder silently skips CR and LF.
+// bodyAlphabet is the URL-safe base64 alphabet, which the 16 characters after the kind must come from. It is checked
+// directly rather than by decoding, since the base64 decoder silently skips CR and LF.
 const bodyAlphabet = KindAlphabet + "-_"
 
 // MustNewTID is like NewTID, but panics on error.
@@ -82,8 +82,8 @@ func IsKindAndValid(id TID, kind byte) bool {
 	return IsKind(id, kind) && hasValidBody(id)
 }
 
-// hasValidBody returns true if every character after the kind is in bodyAlphabet. The caller must have already
-// checked the length.
+// hasValidBody returns true if every character after the kind is in bodyAlphabet. The caller must have already checked
+// the length.
 func hasValidBody(id TID) bool {
 	for i := 1; i < len(id); i++ {
 		if strings.IndexByte(bodyAlphabet, id[i]) == -1 {

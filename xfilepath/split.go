@@ -14,9 +14,8 @@ import (
 	"strings"
 )
 
-// Split a path into its component parts. In the case of a full path, the first element will be filepath.Separator,
-// possibly prefixed by a volume name. In the case of a relative path, the first element will be ".", likewise possibly
-// prefixed by a volume name (e.g. "C:." for the drive-relative path `C:foo`).
+// Split a path into its component parts. The first element is filepath.Separator for a rooted path or "." for a
+// relative one, prefixed by any volume name (e.g. "C:." for the drive-relative path `C:foo`).
 func Split(path string) []string {
 	path = filepath.Clean(path)
 	sep := string(filepath.Separator)
@@ -27,8 +26,8 @@ func Split(path string) []string {
 		volName = ""
 	}
 	path = path[len(volName):]
-	// Split at the separators rather than with filepath.Dir, which would take a drive specifier or device prefix that
-	// what follows the volume name starts with (e.g. `D:` in `C:D:foo`) as another volume name and never reduce it.
+	// Split on separators, not with filepath.Dir, which would take a drive specifier or device prefix at the start of
+	// what follows the volume name (e.g. `D:` in `C:D:foo`) as another volume name and never reduce it.
 	isSep := func(r rune) bool { return r == '/' || r == filepath.Separator }
 	result := []string{"."}
 	if path == "" || isSep(rune(path[0])) {

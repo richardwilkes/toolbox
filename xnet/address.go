@@ -42,9 +42,8 @@ var (
 	}
 )
 
-// ExternalIPAddress returns your IP address as seen by external sites, by querying websites that report it. The IPv4
-// sites are tried first (see ExternalIPv4Address), then the IPv6 sites (see ExternalIPv6Address). timeout bounds each
-// individual site request. If no site returns a valid IP address, nil is returned.
+// ExternalIPAddress returns your IP address as seen by external sites: that of ExternalIPv4Address or, if that is nil,
+// of ExternalIPv6Address.
 func ExternalIPAddress(ctx context.Context, timeout time.Duration) net.IP {
 	if v4 := ExternalIPv4Address(ctx, timeout); v4 != nil {
 		return v4
@@ -52,16 +51,14 @@ func ExternalIPAddress(ctx context.Context, timeout time.Duration) net.IP {
 	return ExternalIPv6Address(ctx, timeout)
 }
 
-// ExternalIPv4Address returns your IPv4 address as seen by external sites. A list of websites that report it is queried
-// concurrently and the first valid IPv4 address returned is used. timeout bounds each individual site request. If no
-// site returns a valid IPv4 address, nil is returned.
+// ExternalIPv4Address returns your IPv4 address as seen by external sites, the first valid one returned by several
+// sites queried concurrently, or nil if none returns one. timeout bounds each site request.
 func ExternalIPv4Address(ctx context.Context, timeout time.Duration) net.IP {
 	return externalIPAddress(ctx, timeout, v4Sites, true)
 }
 
-// ExternalIPv6Address returns your IPv6 address as seen by external sites. A list of websites that report it is queried
-// concurrently and the first valid IPv6 address returned is used. timeout bounds each individual site request. If no
-// site returns a valid IPv6 address, nil is returned.
+// ExternalIPv6Address returns your IPv6 address as seen by external sites, the first valid one returned by several
+// sites queried concurrently, or nil if none returns one. timeout bounds each site request.
 func ExternalIPv6Address(ctx context.Context, timeout time.Duration) net.IP {
 	return externalIPAddress(ctx, timeout, v6Sites, false)
 }

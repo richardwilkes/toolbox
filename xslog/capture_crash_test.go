@@ -53,9 +53,6 @@ func crashFileSize(t *testing.T, base string, n int) int64 {
 	return fi.Size()
 }
 
-// TestRotateCrashOutput covers the bound on the crash output file. The Go runtime writes the crash report straight to
-// the file descriptor as the process dies, so rotation can only happen when the file is opened at startup; without it
-// the file would accumulate every crash report the installation ever produced.
 func TestRotateCrashOutput(t *testing.T) {
 	cfg := xslog.Rotator{MaxSize: 1000, MaxBackups: 2}
 	cfg.Normalize()
@@ -122,8 +119,6 @@ func TestRotateCrashOutput(t *testing.T) {
 	})
 }
 
-// TestCaptureCrashOutputRotatesAndOpens exercises the whole path: the crash file is rotated when it is already at the
-// limit, and a fresh one is left in place for the runtime to append to.
 func TestCaptureCrashOutputRotatesAndOpens(t *testing.T) {
 	c := check.New(t)
 	dir := t.TempDir()

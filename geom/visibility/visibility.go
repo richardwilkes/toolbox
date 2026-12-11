@@ -90,26 +90,24 @@ func New(bounds geom.Rect, obstructions []geom.Line) *Visibility {
 //
 // Points are compared within a tolerance derived from the dimensions of the input's bounding box, as New derives its
 // own from the bounds, applied to each axis independently. A line is not cut at a crossing within the tolerance of one
-// of its endpoints. The other line is cut at that endpoint instead, so that it passes through it, or, when the crossing
-// or that endpoint is within the tolerance of one of its own endpoints as well, the two endpoints are merged. Cut
-// points of a line within the tolerance of each other are merged too. Points merged together, or an endpoint another
-// line is cut at, move to one point for every line that has them: one of them, or a crossing near one of them. When
-// every endpoint involved belongs to a single line and has the same crossing alone within the tolerance of it, they
-// move onto that crossing, which shortens their lines without turning any. Otherwise they move wherever leaves the
-// fewest crossings and, of those, moves the lines least, so that an endpoint several lines share stays put. A line
-// overshooting another by less than the tolerance therefore ends exactly on it, and lines that share an endpoint go on
-// sharing it.
+// of its endpoints; the other line is cut at that endpoint instead, or, when the crossing or that endpoint is also
+// within the tolerance of one of the other line's endpoints, the two endpoints are merged. Cut points of a line within
+// the tolerance of each other are merged too. Merged points, and endpoints another line is cut at, move to one point
+// for every line that has them: one of them, or a crossing near one. When each is an endpoint of a single line with the
+// same lone crossing near it, they move onto that crossing, which shortens their lines without turning any. Otherwise
+// they move wherever leaves the fewest crossings and, of those, moves the lines least. A line overshooting another by
+// less than the tolerance therefore ends exactly on it, and lines that share an endpoint go on sharing it.
 //
 // An endpoint or cut point lying beside a line to within the float32 resolution of the line's coordinates meets it,
-// since cutting a line at a crossing, which is rounded to float32, could otherwise carry a piece of one across the
-// other. Moving points, and cutting a line at a point off it, turns lines, which can carry one across or onto another
-// lying within the tolerance of it. Each such crossing or overlap is resolved by cutting one piece at an endpoint of
-// the other, or merging two of their endpoints, until none is left that can be resolved that way.
+// since cutting a line at a crossing rounded to float32 could otherwise carry a piece of one across the other. Moving
+// points, and cutting a line at a point off it, turns lines, which can carry one across or onto another within the
+// tolerance of it. Each such crossing or overlap is resolved by cutting one piece at an endpoint of the other, or
+// merging two of their endpoints, until none is left that can be resolved that way.
 //
 // Lines with a NaN or infinite coordinate are dropped, as are lines and fragments whose endpoints are within the
 // tolerance of each other. Every endpoint returned is an endpoint of the input or a crossing computed in float64 from
-// the input's coordinates, and a line that meets no other is returned unchanged unless nothing else resolves a crossing
-// or overlap the moves leave it with.
+// the input's coordinates. A line that meets no other is returned unchanged unless nothing else resolves a crossing or
+// overlap the moves leave it with.
 func BreakIntersections(lines []geom.Line) []geom.Line {
 	finiteLines := make([]geom.Line, 0, len(lines))
 	minX, minY := float32(math.Inf(1)), float32(math.Inf(1))
@@ -128,9 +126,8 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 	if len(finiteLines) == 0 {
 		return finiteLines
 	}
-	// As in New, the tolerance tracks the finer dimension of the input's bounding box, so that an elongated batch is
-	// not cut at a coarser tolerance than the sweep works to, which would drop short geometry PolygonFrom could
-	// resolve.
+	// As in New, the tolerance tracks the finer dimension of the input's bounding box, so that short geometry
+	// PolygonFrom could resolve is not dropped.
 	spanX := float64(maxX) - float64(minX)
 	spanY := float64(maxY) - float64(minY)
 	eps := pointEpsilon(min(spanX, spanY), max(spanX, spanY))
@@ -172,11 +169,10 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 	cuts := make([]geom.Point, 0, len(work)*2)
 	cutRanges := make([][2]int, len(work))
 	// A line is not cut at a crossing within the tolerance of one of its endpoints, but ignoring the crossing would
-	// leave the line overshooting the other, or the two still crossing when it is that close to an endpoint of both.
-	// The other line is cut at that endpoint instead, or, when the crossing or that endpoint is within the tolerance of
-	// one of its own endpoints as well, the two endpoints are merged. Vertices are tracked by position, so merging one
-	// moves it for every line that has it. merged maps a vertex to the one it was merged into, and near records the
-	// crossings near each vertex, which decide where it ends up once every crossing has been seen.
+	// leave the line overshooting the other, or the two still crossing when it is that close to an endpoint of both, so
+	// the other line is cut at that endpoint instead, or the two endpoints are merged. Vertices are tracked by
+	// position, so merging one moves it for every line that has it. merged maps a vertex to the one it was merged into,
+	// and near records the crossings near each vertex, which decide where it ends up once every crossing has been seen.
 	merged := make(map[geom.Point]geom.Point)
 	vertex := func(pt geom.Point) geom.Point {
 		for {
@@ -208,8 +204,8 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 	}
 	grouped := false
 	var touches []geom.Point
-	// standIn records a crossing and end, the point a line is cut at in its place: another line's endpoint, or once the
-	// moves are settled, where that ends up, or the point off the line the crossing is merged onto.
+	// standIn pairs a crossing with end, the point a line is cut at in its place: another line's endpoint (once the
+	// moves are settled, where that ends up), or the point off the line that the crossing was merged onto.
 	type standIn struct {
 		crossing, end geom.Point
 	}
@@ -244,10 +240,9 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 				}
 				continue
 			}
-			// Cutting a line at a crossing rounded to float32 shifts its pieces by up to the rounding error, which can
-			// carry one across the endpoint of a line ending within that error of it. Such an endpoint touches the
-			// line, which is cut there as at any crossing near an endpoint. One within the tolerance of the crossing is
-			// dealt with along with it.
+			// Cutting a line at a crossing rounded to float32 can shift its pieces across the endpoint of a line ending
+			// within that rounding error of it, so such an endpoint is treated as a crossing near that endpoint. One
+			// within the tolerance of the actual crossing is handled along with it.
 			touches = appendTouches(append(touches[:0], pts[:count]...), a, b)
 			for k, pt := range touches {
 				if k >= count && count != 0 && pt.EqualWithin(pts[0], eps) {
@@ -383,9 +378,8 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 		cuts = all
 	}
 	// collectLines drops a cut point within the tolerance of the one it last kept, but the other line is still cut at
-	// the dropped one, which leaves it crossing this line's pieces. Such cut points are merged instead, as endpoints
-	// are, so that every line cut at any of them is cut at the same point. None lies within the tolerance of the line's
-	// own endpoints, so walking them as collectLines does finds the same ones.
+	// the dropped one and would cross this line's pieces, so such cut points are merged, as endpoints are. None lies
+	// within the tolerance of the line's own endpoints, so walking them as collectLines does finds the same ones.
 	for i, line := range work {
 		lineCuts := cuts[cutRanges[i][0]:cutRanges[i][1]]
 		sortAlong(line, lineCuts)
@@ -407,19 +401,19 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 		}
 	}
 	ends := work
-	// turnCut marks the cut points that are off their line's own crossings, and atEnd those found at another line's
+	// turnCut marks the cut points that can be off their line's own crossings, and atEnd those found at another line's
 	// endpoint. found holds each cut point where it was found, before the moves.
 	var turnCut, atEnd []bool
 	var found []geom.Point
 	if len(near) != 0 {
-		// A group of merged vertices, even a lone one, moves onto the crossing near it when each vertex belongs to a
-		// single line and that crossing is the only one near any of them. Each line ending there is shortened along
-		// itself, and each line cut there is cut at its own crossing, so no line turns. Any other group moves onto one
-		// of its vertices or a crossing near one, which turns the lines ending at a vertex that moves and those cut at
-		// a vertex that ends up off their own crossings. A turned line can swing across a line it used to end just
-		// short of, so the group moves where that leaves the fewest crossings and, of those, moves the turned lines
-		// least in total, so that a vertex several lines share stays put rather than turning them all to meet a single
-		// line.
+		// A group of merged vertices, even a lone one, moves onto the crossing near it when each vertex is an unpinned
+		// endpoint of a single line and that crossing is the only one near any of them. Each line ending there is
+		// shortened along itself, and each line cut there is cut at its own crossing, so no line turns. Any other group
+		// moves onto one of its vertices or a crossing near one, which turns the lines ending at a vertex that moves
+		// and those cut at a vertex that ends up off their own crossings. A turned line can swing across a line it used
+		// to end just short of, so the group moves where that leaves the fewest crossings and, of those, moves the
+		// turned lines least in total, so that a vertex several lines share stays put rather than turning them all to
+		// meet a single line.
 		degree := make(map[geom.Point]int, len(near))
 		// incident lists the lines that end or are cut at each vertex.
 		incident := make(map[geom.Point][]int, len(near))
@@ -436,7 +430,7 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 				}
 			}
 		}
-		// Every merged vertex has a crossing near it, so the groups, and moved, cover them all.
+		// Every merged vertex is a key of near, so the groups cover them all.
 		groups := make(map[geom.Point][]geom.Point, len(near))
 		for v := range near {
 			root := vertex(v)
@@ -935,7 +929,7 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 		for i := range ends {
 			ends[i] = geom.NewLine(final(ends[i].Start), final(ends[i].End))
 		}
-		// Every cut point off its line's own crossings has a crossing near it, was merged, or moves.
+		// A cut point can be off its line's own crossings only if near holds it or it moves.
 		turnCut = make([]bool, len(cuts))
 		atEnd = make([]bool, len(cuts))
 		found = slices.Clone(cuts)
@@ -1074,8 +1068,8 @@ func BreakIntersections(lines []geom.Line) []geom.Line {
 		}
 	}
 	// Routing lines through other lines' endpoints, or merging points, can carve the same piece out of two lines, as
-	// when one lies within the tolerance of another along its whole length. So can plain crossings, when two lines that
-	// cross each other are both crossed by a third at points that round to the same one. Each piece is returned once.
+	// can a third line crossing two that cross each other at points that round to the same one. Each piece is returned
+	// once.
 	revised, checked = unique(revised, checked)
 	if len(near) != 0 {
 		revised = untangle(revised, checked, eps)
@@ -1295,23 +1289,22 @@ func (p piece) Bounds() geom.Rect {
 
 // untangle removes the crossings and overlaps that BreakIntersections' moves leave among the pieces it emits, and
 // returns the result. Moving a point, or cutting a line at a point off it, turns the line, which can swing it across or
-// onto another lying within the tolerance of it, which no crossing of the input reveals. A line cut at a point off it
-// in place of a crossing can also still cross the other line, when it is cut between the two as well. checked marks the
-// pieces that can cross or overlap another either way. Each crossing is resolved at whichever endpoint of the two
-// pieces lies nearest the other piece, within the tolerance of it: the other piece is cut there, or, when one of its
-// own endpoints is within the tolerance of that endpoint, the two are merged. Each overlap, two pieces lying along each
-// other to within the float32 resolution of their coordinates, is resolved the same way at every endpoint of either
-// lying along the other. That turns other pieces in turn, so this repeats until no crossing or overlap is left that it
-// can resolve. A piece whose endpoints no other piece has, as every line that meets no other is, is cut or has an
-// endpoint moved only as a last resort, when nothing else resolves a crossing or overlap and neither piece otherwise
-// changes in that round.
+// onto another within the tolerance of it; a line cut at a point off it in place of a crossing can also still cross the
+// other line when it is cut between the two as well. checked marks the pieces that can do either. Each crossing is
+// resolved at whichever endpoint of the two pieces lies nearest the other piece, within the tolerance of it: the other
+// piece is cut there, or, when one of its own endpoints is within the tolerance of that endpoint, the two are merged.
+// Each overlap, two pieces lying along each other to within the float32 resolution of their coordinates, is resolved
+// the same way at every endpoint of either lying along the other. That turns other pieces in turn, so this repeats
+// until nothing it can resolve is left. A piece whose endpoints no other piece has, as with every line that meets no
+// other, is cut or has an endpoint moved only as a last resort: when nothing else resolves a crossing or overlap and
+// neither piece otherwise changes in that round.
 func untangle(lines []geom.Line, checked []bool, eps float32) []geom.Line {
 	if !slices.Contains(checked, true) {
 		return lines
 	}
-	// lines grows as pieces are replaced, and dead marks the ones replaced once there are any. A quadtree holds the
-	// live pieces once there are enough of them for it to subdivide; until then it would only scan them all anyway. The
-	// quadtree rejects a piece whose padded bounds overflow, so such a piece is a candidate for every piece instead.
+	// lines grows as pieces are replaced, and dead marks the ones replaced once there are any. A quadtree indexes the
+	// pieces only when there are enough for it to subdivide; with fewer it would only scan them all anyway. It rejects
+	// a piece whose padded bounds overflow, so such a piece is a candidate for every piece instead.
 	var dead []bool
 	var cur int
 	// paired reports whether the piece at j is to be checked against the checked piece at cur. A pair of checked pieces
@@ -1335,9 +1328,10 @@ func untangle(lines []geom.Line, checked []bool, eps float32) []geom.Line {
 			}
 		}
 	}
-	// index maps each live piece to its index in lines, degree counts the live pieces ending at each point, alone holds
-	// the pieces whose endpoints no other piece has, and fixed holds their endpoints. They are only needed once a
-	// crossing or overlap turns up, which is before anything changes.
+	// index maps each live piece to its index in lines, and is built when pieces first change. degree counts the live
+	// pieces ending at each point, and is rebuilt in each round that finds a crossing or overlap. alone holds the
+	// pieces whose endpoints no other piece has, and fixed their endpoints; they are built with the first degree,
+	// before anything changes.
 	var index map[geom.Line]int
 	var degree map[geom.Point]int
 	var alone map[geom.Line]bool
@@ -1939,8 +1933,8 @@ func appendGroupSpans(work []geom.Line, members []int, cuts []geom.Point, cutRan
 }
 
 // collectLines splits line at each of the given intersection points, which it sorts in place, and appends the resulting
-// segments to lines, returning the result. Segments whose ends are within eps of each other are dropped, as are those
-// outside viewPort when one is supplied.
+// segments to lines, returning the result. A point within eps of the last one kept is skipped, and a final segment
+// whose ends are within eps of each other is dropped, as are segments outside viewPort when one is supplied.
 func collectLines(line geom.Line, intersections []geom.Point, lines []geom.Line, viewPort *geom.Rect, eps float32,
 ) []geom.Line {
 	sortAlong(line, intersections)
@@ -1978,10 +1972,9 @@ func distSqrd64(a, b geom.Point) float64 {
 	return float64(dx*dx) + float64(dy*dy)
 }
 
-// withinViewPort reports whether the segment lies inside the view port, judged by its midpoint. Callers split each
-// segment at its crossings of the port's edges, so each fragment lies inside or outside it to within rounding.
-// Rect.IntersectsLine would also accept a segment outside that merely touches an edge or corner, and the sweep would
-// then place polygon vertices beyond the bounds.
+// withinViewPort reports whether the segment lies inside the view port, judged by its midpoint, which suffices since
+// callers split segments at the port's edges. Rect.IntersectsLine would also accept an outside segment that merely
+// touches an edge or corner, putting polygon vertices beyond the bounds.
 func withinViewPort(viewPort geom.Rect, start, end geom.Point) bool {
 	midX := (start.X + end.X) / 2
 	midY := (start.Y + end.Y) / 2
@@ -2055,12 +2048,11 @@ func (v *Visibility) PolygonFrom(viewPt geom.Point) []geom.Point {
 			pts, count := segmentIntersection(line.Start, line.End, viewport[j], viewport[k])
 			for _, pt := range pts[:count] {
 				// A crossing within the tolerance of an endpoint is not cut at, but an endpoint left poking beyond the
-				// edge would put the edge in front of the wall along the ray to it, so that the sweep keeps the edge as
-				// the occluder and leaks what the wall should hide. Snapping the endpoint onto the crossing makes the
-				// two distances tie, leaving the front to the ordering's shared-point tie-break. An endpoint strictly
-				// inside the edge stays put, though, since moving it would discard the part of the wall inside, which
-				// however short can hide a great deal from a view point beside it. The other endpoint is moved onto the
-				// crossing instead, when it lies on or beyond the edge.
+				// edge would put the edge in front of the wall along the ray to it, leaking what the wall should hide.
+				// Snapping the endpoint onto the crossing makes the two tie, leaving the front to the ordering's
+				// shared-point tie-break. An endpoint strictly inside the edge stays put, since the part of the wall
+				// inside, however short, can hide a great deal from a view point beside it; the other endpoint is
+				// snapped instead when it lies on or beyond the edge.
 				near, far := &line.Start, &line.End
 				if !pt.EqualWithin(*near, v.epsilon) {
 					near, far = far, near
@@ -2123,7 +2115,6 @@ func (v *Visibility) computePolygon(viewPt geom.Point, lines []geom.Line) []geom
 	if len(lines) == 0 {
 		return nil
 	}
-	// Sweep through the points to generate the visibility polygon
 	sorted := sortLines(viewPt, lines)
 	heap := newLineHeap(lines, viewPt, v.epsilon, v.angleEps)
 	// The sweep starts along the +X direction from the view point, at the ±180° discontinuity, so the lines straddling
@@ -2223,11 +2214,10 @@ func (v *Visibility) computePolygon(viewPt geom.Point, lines []geom.Line) []geom
 		// The insertions, and the removals of lines entering and leaving within the batch, are all ordered along the
 		// ray to the batch's last endpoint, which every line still in the heap after the batch reaches. The ray to an
 		// earlier endpoint meets only the extension of a line entering later in the batch, which for a wall the eye
-		// nearly touches lies a whole tolerance bucket from where the wall starts. Ordering each operation along its
-		// own ray would also leave the heap ordered along several at once, and a wall seen almost edge-on can be hit
-		// along one and missed along another, so that a newcomer sifted past it is never compared against the wall that
-		// hides it. A batch's endpoints need not be sorted by their true angles, so the last is found by comparing them
-		// directly.
+		// nearly touches lies a whole tolerance bucket from where the wall starts. Ordering along several rays would
+		// also leave the heap inconsistent: a wall seen almost edge-on can be hit along one and missed along another,
+		// so that a newcomer sifted past it is never compared against the wall that hides it. A batch's endpoints need
+		// not be sorted by their true angles, so the last is found by comparing them directly.
 		latest := sorted[orig].pt(lines)
 		for j := orig + 1; j < i; j++ {
 			if pt := sorted[j].pt(lines); precedes(viewPt, latest, pt) {
@@ -2320,10 +2310,10 @@ func (v *Visibility) computePolygon(viewPt geom.Point, lines []geom.Line) []geom
 	return polygon
 }
 
-// appendVertex clamps pt to the bounds and appends it to the polygon, unless it repeats the vertex already at the end,
-// which would leave a zero-length edge. The clamp is needed because the sweep intersects the ray with the infinite line
-// through the nearest occluder, so when that is a bounds edge the ray runs almost parallel to, as near a corner of a
-// very elongated rectangle, the crossing can land well beyond the edge's end.
+// appendVertex clamps pt to the bounds and appends it to the polygon, unless it lies within the tolerance of the vertex
+// already at the end. The clamp is needed because the sweep intersects rays with the infinite line through the nearest
+// occluder, and a ray nearly parallel to a bounds edge, as near a corner of a very elongated rectangle, can meet it
+// well beyond the edge's end.
 func (v *Visibility) appendVertex(polygon []geom.Point, pt geom.Point) []geom.Point {
 	pt.X = min(max(pt.X, v.bounds.X), v.bounds.Right())
 	pt.Y = min(max(pt.Y, v.bounds.Y), v.bounds.Bottom())
@@ -2405,7 +2395,7 @@ func (h *lineHeap) seed(destination geom.Point) {
 	rx := float64(destination.X) - float64(h.viewPt.X)
 	ry := float64(destination.Y) - float64(h.viewPt.Y)
 	// crossing returns how far along the ray it crosses the given line, in units of the ray's length. A line parallel
-	// to the ray sorts last, as lessThan sorts a line the ray misses.
+	// to the ray sorts last, as in lessThan.
 	crossing := func(index int) float64 {
 		line := h.lines[index]
 		sx := float64(line.End.X) - float64(line.Start.X)
@@ -2492,7 +2482,8 @@ func (h *lineHeap) siftDown(cur int, destination geom.Point) {
 }
 
 // lessThan reports whether the line at index1 is closer to the view point along the ray towards destination than the
-// line at index2. A line the ray misses sorts as infinitely far away, and two missed lines are equivalent.
+// line at index2. A line intersectLines finds parallel to the ray sorts as infinitely far away, and two such lines are
+// equivalent.
 //
 // The comparison is a strict weak ordering, which the sifts depend on: distances are compared by the tolerance-sized
 // bucket they fall in rather than by pairwise epsilon equality, which is not transitive and admits ordering cycles.
@@ -2624,9 +2615,9 @@ func pointEpsilon(feature, extent float64) float32 {
 }
 
 // angleEpsilon returns the tolerance, in degrees, for treating two endpoints as lying at the same angle from the view
-// point: the angle the point comparison tolerance subtends across the scene's diagonal, so that two endpoints share a
-// batch of the sweep only when they could be the same point to within that tolerance. A fixed angle would also merge a
-// wall endpoint with a bounds corner it merely aligns with, deleting or inflating the wall's shadow.
+// point: the angle the point comparison tolerance subtends at the length of the scene's diagonal, so that endpoints
+// sharing a batch of the sweep lie within about that tolerance of a common ray. A fixed angle could merge a wall
+// endpoint with a bounds corner it merely aligns with, deleting or inflating the wall's shadow.
 func angleEpsilon(epsilon, diagonal float32) float32 {
 	if diagonal <= 0 || xmath.IsInf(diagonal, 0) {
 		return minAngleEpsilon
@@ -2646,12 +2637,12 @@ func distSqrd(a, b geom.Point) float32 {
 }
 
 // intersectLines returns the point where the infinite lines through the two segments cross. It reports false when the
-// lines are parallel, or nearly so: ub is the cross product of the two direction vectors, so comparing its square
-// against the product of their squared lengths tests the squared sine of the angle between them, whatever the scale.
+// lines are parallel or nearly so, comparing the squared sine of the angle between them against parallelEpsilonSqrd,
+// whatever the scale.
 //
 // The arithmetic is done in float64 because lessThan buckets the crossing distances by the comparison tolerance, and
-// lines sharing a point on the current ray must land in the same bucket for its tie-breaks to engage. Float32 rounding
-// is a meaningful fraction of the bucket width, enough to separate them.
+// lines sharing a point on the current ray must land in the same bucket for its tie-breaks to engage; float32 rounding
+// is a large enough fraction of the bucket width to separate them.
 func intersectLines(s1, e1, s2, e2 geom.Point) (geom.Point, bool) {
 	dbx := float64(e2.X) - float64(s2.X)
 	dby := float64(e2.Y) - float64(s2.Y)

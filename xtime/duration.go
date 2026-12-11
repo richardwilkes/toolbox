@@ -84,9 +84,8 @@ func addDurationComponent(sum time.Duration, count int, unit time.Duration) (tim
 	return total, true
 }
 
-// parseFractionalSeconds converts the digits following the decimal point of the seconds field into nanoseconds: "5"
-// yields 500ms and "05" yields 50ms. Only digits are accepted, and any beyond the ninth are truncated. Returns false if
-// frac is empty or contains a non-digit.
+// parseFractionalSeconds converts the digits after the seconds field's decimal point into nanoseconds, truncating any
+// beyond the ninth. It returns false if frac is empty or contains a non-digit.
 func parseFractionalSeconds(frac string) (int, bool) {
 	if frac == "" {
 		return 0, false

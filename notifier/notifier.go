@@ -62,9 +62,8 @@ func New(recoveryHandler func(error)) *Notifier {
 	}
 }
 
-// Register a target with this notifier. 'priority' is the relative notification priority; higher values are delivered
-// first. 'names' are the names the target wishes to consume. Names are hierarchical (separated by '.'), so "foo.bar"
-// consumes not only "foo.bar" but also all sub-names such as "foo.bar.a", though not "foo.barn" or "foo.barn.a". The
+// Register a target with this notifier for the given names. Targets with a higher priority are notified first. Names
+// are hierarchical ('.'-separated), so "foo.bar" also consumes sub-names such as "foo.bar.a", but not "foo.barn". The
 // target's dynamic type must be comparable; see Target.
 func (n *Notifier) Register(target Target, priority int, names ...string) {
 	var normalizedNames []string
@@ -190,8 +189,7 @@ func (n *Notifier) Notify(name string, producer any) {
 	n.NotifyWithData(name, nil, producer)
 }
 
-// NotifyWithData sends a notification to all interested targets. It is synchronous and does not return until all
-// interested targets have handled the notification.
+// NotifyWithData sends a notification to all interested targets and returns once they have all handled it.
 func (n *Notifier) NotifyWithData(name string, data, producer any) {
 	if n.Enabled() {
 		if name = normalizeName(name); name != "" {
@@ -238,12 +236,9 @@ func (n *Notifier) BatchLevel() int {
 	return n.batchLevel
 }
 
-// StartBatch informs all BatchTargets that a batch of notifications is starting. If called again before EndBatch(), the
-// batch level is incremented but no notifications are made.
-//
-// The batch lifecycle is independent of the enabled state: the level is always tracked and the BatchMode brackets are
-// always delivered, so StartBatch and EndBatch stay balanced even if SetEnabled is toggled within a batch. Only
-// Notify/NotifyWithData are suppressed while disabled.
+// StartBatch informs all BatchTargets that a batch of notifications is starting. If a batch is already open, it only
+// increments the batch level. Batching ignores the enabled state, which affects only Notify and NotifyWithData, so
+// BatchMode calls stay balanced even if SetEnabled is called within a batch.
 func (n *Notifier) StartBatch() {
 	var targets []BatchTarget
 	n.lock.Lock()
@@ -266,13 +261,11 @@ func (n *Notifier) notifyBatchTarget(target BatchTarget, start bool) {
 	target.BatchMode(start)
 }
 
-// EndBatch informs the BatchTargets that were present when StartBatch() was called that the batch has finished. If the
-// batch level is still greater than zero after being decremented, no notifications are made.
+// EndBatch decrements the batch level and, once it reaches zero, informs the BatchTargets that were present when the
+// batch started that it has finished.
 func (n *Notifier) EndBatch() {
 	var targets []BatchTarget
 	n.lock.Lock()
-	// Not gated on enabled: that would strand a batch that began while enabled and ended after SetEnabled(false),
-	// leaving targets stuck in batch mode. The level guard only keeps an unmatched EndBatch from going negative.
 	if n.batchLevel > 0 {
 		n.batchLevel--
 		if n.batchLevel == 0 {

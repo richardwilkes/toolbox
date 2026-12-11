@@ -49,8 +49,8 @@ func main() {
 	for _, pathArg := range args {
 		var err error
 		if pathArg, err = filepath.Abs(pathArg); err == nil {
-			// Walk uses Lstat on its root, so it neither reports a dangling symlink nor follows a symlink to a directory
-			// unless the path ends in a separator.
+			// Walk uses Lstat on its root, so it neither reports a dangling symlink nor follows a symlink to a
+			// directory unless the path ends in a separator.
 			fi, statErr := os.Stat(pathArg)
 			if statErr != nil {
 				fmt.Fprintln(os.Stderr, statErr)
@@ -107,8 +107,8 @@ func main() {
 						default:
 							return true
 						}
-						// Only the first argument is the text to localize. Any arguments that follow are values to
-						// be formatted into it, so they must not be extracted, even if they are string literals.
+						// Only the first argument is text to localize; the rest are values to format into it, even
+						// string literals.
 						if v, isConst := stringConstant(call.Args[0]); isConst {
 							kv[v] = v
 						} else {

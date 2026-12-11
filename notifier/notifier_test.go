@@ -261,7 +261,7 @@ func TestNestedBatch(t *testing.T) {
 
 	n.EndBatch()
 	c.Equal(1, n.BatchLevel())
-	c.Equal(1, len(target.getBatchStarts())) // No new batch notifications
+	c.Equal(1, len(target.getBatchStarts()))
 
 	n.EndBatch()
 	c.Equal(0, n.BatchLevel())
@@ -302,13 +302,10 @@ func TestBatchWhenDisabled(t *testing.T) {
 			run: func(c check.Checker, n *notifier.Notifier, target *mockBatchTarget) {
 				n.SetEnabled(false)
 
-				// The batch lifecycle is independent of the enabled state: the level is still tracked and the
-				// BatchMode brackets are still delivered, so StartBatch/EndBatch stay balanced.
 				n.StartBatch()
 				c.Equal(1, n.BatchLevel())
 				c.Equal([]bool{true}, target.getBatchStarts())
 
-				// Data notifications, however, remain suppressed while disabled.
 				n.Notify("test", "producer")
 				c.Equal(0, len(target.getNotifications()))
 
@@ -329,7 +326,6 @@ func TestBatchWhenDisabled(t *testing.T) {
 				c.Equal(0, n.BatchLevel(), "batch level must drop to 0 even though the notifier was disabled mid-batch")
 				c.Equal([]bool{true, false}, target.getBatchStarts(), "matching BatchMode(false) must still be delivered")
 
-				// Re-enabling must yield a fully balanced batch rather than a level stuck above 0.
 				n.SetEnabled(true)
 				n.StartBatch()
 				c.Equal(1, n.BatchLevel())
@@ -563,9 +559,9 @@ func TestMultipleTargetsPriority(t *testing.T) {
 	target2 := createTarget("high")
 	target3 := createTarget("medium")
 
-	n.Register(target1, 1, "test")  // low priority
-	n.Register(target2, 10, "test") // high priority
-	n.Register(target3, 5, "test")  // medium priority
+	n.Register(target1, 1, "test")
+	n.Register(target2, 10, "test")
+	n.Register(target3, 5, "test")
 
 	n.Notify("test", "producer")
 

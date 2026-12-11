@@ -33,7 +33,7 @@ const (
 	ProtocolFile  = "file"
 )
 
-// DefaultStopGracePeriod is the default maximum time to wait for the server to stop when Shutdown is called.
+// DefaultStopGracePeriod is the default maximum time Stop waits for the server to stop.
 const DefaultStopGracePeriod = 5 * time.Second
 
 // ServerConfig holds configuration for an HTTP server.
@@ -42,9 +42,8 @@ type ServerConfig struct {
 	Handler http.Handler
 	// Logger is the logger to use. If nil, slog.Default() will be used.
 	Logger *slog.Logger
-	// TLSConfig optionally provides a TLS configuration for use by ServeTLS and ListenAndServeTLS. This value is cloned
-	// by ServeTLS and ListenAndServeTLS, so it's not possible to modify the configuration with methods like
-	// tls.Config.SetSessionTicketKeys.
+	// TLSConfig optionally provides a TLS configuration. The server uses a clone of it, so methods like
+	// tls.Config.SetSessionTicketKeys cannot modify it once Run has started.
 	TLSConfig *tls.Config
 	// CertFile optionally provides a cert file to use for TLS connections. Must be paired with a KeyFile.
 	CertFile string
@@ -65,8 +64,8 @@ type ServerConfig struct {
 	// of ReadTimeout is used. If negative, or if zero and ReadTimeout is zero or negative, there is no timeout.
 	ReadHeaderTimeout time.Duration
 	// WriteTimeout is the maximum duration before timing out writes of the response. It is reset whenever a new
-	// request's header is read. Like ReadTimeout, it does not let Handlers make decisions on a per-request basis. A
-	// zero or negative value means there will be no timeout.
+	// request's header is read, and the request's context gets a matching deadline. A zero or negative value means
+	// there will be no timeout.
 	WriteTimeout time.Duration
 	// IdleTimeout is the maximum amount of time to wait for the next request when keep-alives are enabled. If zero, the
 	// value of ReadTimeout is used. If negative, or if zero and ReadTimeout is zero or negative, there is no timeout.
@@ -75,7 +74,7 @@ type ServerConfig struct {
 	// DefaultStopGracePeriod is used.
 	StopGracePeriod time.Duration
 	// MaxHeaderBytes controls the maximum number of bytes the server will read parsing the request header's keys and
-	// values, including the request line. It does not limit the size of the request body. If zero,
+	// values, including the request line. It does not limit the size of the request body. If zero or negative,
 	// http.DefaultMaxHeaderBytes is used.
 	MaxHeaderBytes int
 	// DisableGeneralOptionsHandler, if true, passes "OPTIONS *" requests to the Handler, otherwise responds with 200 OK
@@ -160,10 +159,9 @@ func (s *Server) Protocol() string {
 	return s.protocol
 }
 
-// Run the server. It blocks until the server stops or an error occurs. If the server cannot listen, or terminates due
-// to a serve-time error (anything other than a clean shutdown), that error is returned here as well as being made
-// available via Error. A server runs only once; later calls return an error. If Stop was called first, Run returns nil
-// without serving.
+// Run the server, blocking until it stops. It returns nil once stopped by Stop, or else the error from listening or
+// serving, which Error also reports. A server runs only once; later calls return an error. If Stop was called first,
+// Run returns nil without serving.
 func (s *Server) Run() error {
 	s.lock.Lock()
 	if s.ran {
@@ -203,8 +201,7 @@ func (s *Server) Run() error {
 	// Serve closes the listener, but ServeTLS does not when it fails before serving.
 	xio.CloseIgnoringErrors(listener)
 	if errors.Is(err, http.ErrServerClosed) {
-		// Serve returns as soon as Stop begins shutting down, so wait for Stop to finish; the server counts as stopped
-		// only once its connections are done.
+		// Serve returns as soon as Shutdown begins, so wait for Stop to finish with the connections.
 		<-s.shutdownDone
 		return nil
 	}
@@ -264,10 +261,9 @@ func (s *Server) Error() error {
 	return s.err
 }
 
-// Stop the server. It blocks until the server stops or the grace period is reached, at which point the connections
-// still in use are closed. If you call this from within a handler, you should call it asynchronously since the server
-// attempts to allow existing requests to complete. If Run has not been called yet, Stop marks the server stopped, so
-// Run will not serve.
+// Stop the server, blocking until it stops. Connections still in use when the grace period ends are closed. Call it
+// asynchronously from a handler, as it waits for running requests, the caller's included, to complete. If Run has not
+// been called yet, Stop marks the server stopped, so Run will not serve.
 func (s *Server) Stop() {
 	s.lock.Lock()
 	if !s.ran {
@@ -355,11 +351,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	})
 	ctx := metadataInContext(req.Context(), md)
 	if s.server.WriteTimeout > 0 {
-		// Give the request context a deadline mirroring the connection's write deadline so handlers that only watch
-		// ctx.Done() still observe the write timeout. net/http arms the socket write deadline when each request's
-		// header finishes being read, immediately before this handler is entered, so anchor to the request's start
-		// time rather than a later time.Now(). Since this runs once per request, the deadline is reset for every
-		// request on a reused keep-alive connection rather than drifting or expiring early.
+		// Give the context the connection's write deadline, which net/http sets just before calling this handler, so
+		// handlers that watch only ctx.Done() see the write timeout.
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, started.Add(s.server.WriteTimeout))
 		defer cancel()

@@ -264,18 +264,16 @@ func TestRepeatedSignalTerminatesWhileExitFunctionHangs(t *testing.T) {
 
 func TestEnsureAtSignalHandlersAreInstalledIsIdempotent(t *testing.T) {
 	c := check.New(t)
-	// Install the handlers and give the goroutine a moment to start and block on its channel.
+	// Give the handler goroutine a moment to start.
 	xos.EnsureAtSignalHandlersAreInstalled()
 	time.Sleep(50 * time.Millisecond)
 	before := runtime.NumGoroutine()
-	// Repeated direct calls (with no intervening RunAtExit) must not install duplicate handlers or leak goroutines.
 	for range 20 {
 		xos.EnsureAtSignalHandlersAreInstalled()
 	}
 	time.Sleep(50 * time.Millisecond)
 	after := runtime.NumGoroutine()
-	// With the previous bug, each repeated call leaked a goroutine, so after would be before+20. Allow for a little
-	// unrelated runtime goroutine churn, but anything near +20 indicates the leak has returned.
+	// A goroutine per call would add 20; the margin allows for unrelated runtime goroutines.
 	c.True(after-before < 10)
 }
 

@@ -38,12 +38,10 @@ type Matcher[N Node] interface {
 
 // QuadTree stores two-dimensional nodes for fast lookup.
 //
-// Each node is stored in the deepest cell that fully contains its Bounds(). A node whose bounds straddle a cell's
-// center line cannot descend into any of its four children, so it stays in that cell. Input that concentrates many
-// overlapping or center-crossing nodes in one region, or nodes that are large relative to the tree's bounds, therefore
-// piles up in a single cell that cannot subdivide further, degrading queries over that region toward O(n). This is
-// inherent to storing whole rectangles rather than points: keep node bounds small relative to the tree and spread out
-// to preserve the expected logarithmic behavior.
+// Each node is stored in the deepest cell that fully contains its Bounds(), so a node straddling a cell's center line
+// stays in that cell, and a cell subdivides at most once. Many such nodes, or nodes large relative to the tree's
+// bounds, therefore pile up in one cell and degrade queries over that region toward O(n); keep node bounds small and
+// spread out to preserve logarithmic behavior.
 type QuadTree[N Node] struct {
 	root    *node[N]
 	outside []N
@@ -161,8 +159,8 @@ func (q *QuadTree[N]) reorganize(grow bool) {
 		q.root = &node[N]{rect: rect}
 		threshold := q.threshold()
 		for _, one := range all {
-			// Remove and queries prune by cell bounds, so nodes the root does not contain stay outside, as in Insert.
-			// Those include a node on the root's edge whose width or height is too small to register at its coordinate.
+			// Remove and queries prune by cell bounds, so nodes the root does not contain, such as one on the root's
+			// edge too thin to register at its coordinate, stay outside as in Insert.
 			if rect.Contains(one.Bounds()) {
 				q.root.insert(one, threshold)
 			} else {

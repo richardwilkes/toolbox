@@ -71,8 +71,7 @@ type inertRes struct {
 func (r *inertRes) Key() string { return r.key }
 func (r *inertRes) Release()    {}
 
-// reentrantRes re-enters its pool from within Release by acquiring another SoftRef. This deadlocked when the finalizer
-// held the pool lock across Release.
+// reentrantRes re-enters its pool from within Release by acquiring another SoftRef.
 type reentrantRes struct {
 	pool *softref.Pool
 	done chan struct{}
@@ -92,7 +91,7 @@ func TestSoftRefReleaseReentrantNoDeadlock(t *testing.T) {
 	p := softref.NewPool()
 	done := make(chan struct{})
 
-	// Drop the only reference so the finalizer runs Release(), which re-enters the pool.
+	// Drop the only reference so that Release runs and re-enters the pool.
 	func() {
 		sr, existed := p.NewSoftRef(&reentrantRes{pool: p, key: "reentrant", done: done})
 		c.False(existed)
@@ -104,7 +103,7 @@ func TestSoftRefReleaseReentrantNoDeadlock(t *testing.T) {
 		runtime.GC()
 		select {
 		case <-done:
-			return // Release() re-entered the pool and completed without deadlocking.
+			return
 		case <-deadline:
 			c.Errorf("Release() that re-entered the pool deadlocked; the finalizer held the pool lock across Release()")
 			return

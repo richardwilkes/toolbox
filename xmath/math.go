@@ -30,14 +30,13 @@ func Abs(x float32) float32 {
 	return math.Float32frombits(math.Float32bits(float32(x)) &^ (1 << 31))
 }
 
-// AbsInt returns the absolute value of x. The most-negative value of a signed type has no positive counterpart, so it
-// saturates to the maximum value rather than overflowing back to a negative result.
+// AbsInt returns the absolute value of x, saturating the most-negative value of T to T's maximum value.
 func AbsInt[T Signed](x T) T {
 	if x < 0 {
 		if abs := -x; abs >= 0 {
 			return abs
 		}
-		// x is the most-negative value, so -x overflowed; -(x+1) is the maximum value and cannot overflow.
+		// -x overflowed, so x is the most-negative value.
 		return -(x + 1)
 	}
 	return x
@@ -667,14 +666,12 @@ func Yn(n int, x float32) float32 {
 // EqualWithin returns true if a and b are within the given tolerance of each other.
 func EqualWithin(a, b, tolerance float32) bool {
 	if a == b {
-		return tolerance >= 0 // a-b is NaN when a and b are the same infinity, so treat equal values as a 0 difference.
+		return tolerance >= 0 // a-b is NaN for equal infinities.
 	}
 	return Abs(a-b) <= tolerance
 }
 
-// GCD returns the greatest common divisor of the magnitudes of a and b. The most-negative int is handled without
-// overflow; when every non-zero operand is MinInt, the true result (its magnitude) is not representable as an int, so
-// it saturates to MaxInt.
+// GCD returns the greatest common divisor of the magnitudes of a and b, saturating to MaxInt when that is |MinInt|.
 func GCD(a, b int) int {
 	ua, ub := absAsUint(a), absAsUint(b)
 	for ub != 0 {
@@ -686,8 +683,7 @@ func GCD(a, b int) int {
 	return int(ua) //nolint:gosec // Guarded above: ua <= math.MaxInt here.
 }
 
-// absAsUint returns the absolute value of v as a uint, which unlike a signed negation cannot overflow for the
-// most-negative value.
+// absAsUint returns the absolute value of v, which unlike -v does not overflow for MinInt.
 func absAsUint(v int) uint {
 	if v < 0 {
 		return uint(-(v + 1)) + 1

@@ -116,10 +116,9 @@ func TestParseDurationOverflow(t *testing.T) {
 	c.NoError(err)
 	c.Equal(2562047*time.Hour+47*time.Minute+16*time.Second, result)
 
-	// The largest valid duration must still round-trip.
+	// The largest duration round-trips, truncated to the whole milliseconds FormatDuration emits.
 	result, err = xtime.ParseDuration(xtime.FormatDuration(math.MaxInt64, true))
 	c.NoError(err)
-	// FormatDuration only emits milliseconds, so the parsed value is truncated to whole milliseconds.
 	c.Equal(time.Duration(math.MaxInt64)/time.Millisecond*time.Millisecond, result)
 }
 
@@ -169,7 +168,6 @@ func TestParseDurationRoundTrip(t *testing.T) {
 func TestDurationToCode(t *testing.T) {
 	c := check.New(t)
 
-	// Zero must yield a valid expression rather than an empty string.
 	c.Equal("0", xtime.DurationToCode(0))
 
 	c.Equal("time.Nanosecond", xtime.DurationToCode(1))
@@ -227,6 +225,5 @@ func TestDurationToCode(t *testing.T) {
 	c.Equal("-(time.Nanosecond)", xtime.DurationToCode(-1))
 	c.Equal("-(time.Hour + time.Minute + time.Second)", xtime.DurationToCode(-(time.Hour + time.Minute + time.Second)))
 
-	// The most negative duration can't be negated, so the raw value is emitted instead of recursing.
 	c.Equal("time.Duration(-9223372036854775808)", xtime.DurationToCode(math.MinInt64))
 }

@@ -29,8 +29,8 @@ type Config struct {
 	Console    bool
 }
 
-// AddFlags adds command-line flags for configuring logging, plus a post-parse function that sets up the default
-// slog logger. The post-parse function only runs if xflag.Parse is used rather than flag.Parse.
+// AddFlags adds command-line flags for configuring logging, plus a post-parse function that sets up the default slog
+// logger. The post-parse function only runs if xflag.Parse is used rather than flag.Parse.
 func (c *Config) AddFlags() {
 	c.RotatorCfg.AddFlags()
 	c.LogLevel.AddFlags()
@@ -50,8 +50,8 @@ func (c *Config) AddFlags() {
 		flag.BoolVar(&c.Console, "console", false, i18n.Text("Copy the log output to the console"))
 	}
 	xflag.AddPostParseFunc(LogFlagPriority, func() {
-		// Fan out at the handler level rather than through an io.MultiWriter so each destination detects color
-		// support from its own writer: the non-terminal rotating file gets no escapes while a TTY stdout gets color.
+		// Fan out at the handler level rather than through an io.MultiWriter so each handler detects color support from
+		// its own writer.
 		newOpts := func() *PrettyOptions {
 			return &PrettyOptions{
 				HandlerOptions: slog.HandlerOptions{

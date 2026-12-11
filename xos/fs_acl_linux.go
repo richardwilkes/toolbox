@@ -45,9 +45,9 @@ func keepACL(_, _ *os.File) error {
 }
 
 // keepLinkXattrs gives the symlink name in the directory d the extended attributes of the symlink src, as keepXattrs
-// gives them, by path, as Linux can't open a symlink to read or give them, the one to name through /proc/self/fd, so
-// that it fits in PATH_MAX even where one from the root wouldn't, or if that doesn't lead to d, as where /proc isn't
-// mounted, through d's path.
+// gives them, by path, as Linux can't open a symlink to read or give them. The link is named through /proc/self/fd, so
+// that its path fits in PATH_MAX even where one from the root wouldn't, or, if that doesn't lead to d, as where /proc
+// isn't mounted, through d's path.
 func keepLinkXattrs(d dirHandle, name, src string) error {
 	path := joinPath(d.prefix, name)
 	if d.dir != nil && !filepath.IsAbs(path) {
@@ -71,13 +71,12 @@ func keepLinkMode(dirHandle, string, fs.FileInfo) error {
 	return nil
 }
 
-// limitACL clears, in value, that of the extended attribute name, if it is posixACLAccess, the permissions that the
-// ACL's entry for the file's group lacks from its mask, which the mode the file is then given restores, as a file
-// system may give the file the mode the ACL gives it, with the mask as the group permission bits that then apply to the
-// file's group, before the ACL itself, as tmpfs does. If otherGroup, as the file doesn't have the group of the file the
-// ACL is from, it first clears from that entry the permissions that others lack, and from the ACL's entry for others
-// those that the group of the file the ACL is from lacked, as that entry and the mask left them, as its members are
-// then others.
+// limitACL, if name is posixACLAccess, clears from the mask of the ACL in value the permissions its entry for the
+// file's group lacks, as a file system such as tmpfs may give the file the mode the ACL gives, with the mask as its
+// group permission bits, before the ACL itself. The mode the file is given after restores the mask. If otherGroup, as
+// the file lacks the group of the file the ACL is from, whose members are then others, it first clears from the entry
+// for the file's group the permissions the entry for others lacks, and from the entry for others those that group
+// lacked, as its entry and the mask left them.
 func limitACL(name string, value []byte, otherGroup bool) {
 	if name != posixACLAccess {
 		return
@@ -101,11 +100,11 @@ func limitACL(name string, value []byte, otherGroup bool) {
 	}
 }
 
-// closedACL returns, for value, that of the extended attribute name, if it is posixACLAccess with a mask, a copy of it
-// that grants no one but the file's owner anything, its mask and entry for others cleared, to give the file first, or
-// else nil. A file system may give a file the mode an ACL gives it before the ACL itself, as tmpfs does, which until
-// then lets the mode's group and other permission bits apply to users and groups that the ACL's own entries deny them
-// to, unless the ACL the file already has denies them, as this one does.
+// closedACL returns, if name is posixACLAccess and the ACL in value has a mask, a copy of it with its mask and entry
+// for others cleared, granting no one but the file's owner anything, to give the file first, or else nil. A file system
+// such as tmpfs may give a file the mode an ACL gives before the ACL itself, which meanwhile lets the mode's group and
+// other permission bits apply to users and groups the ACL's own entries deny, unless the file's ACL already denies
+// them, as this one does.
 func closedACL(name string, value []byte) []byte {
 	if name != posixACLAccess {
 		return nil
@@ -134,11 +133,10 @@ func aclMaskAndOther(f *os.File) (masked bool, other fs.FileMode, err error) {
 	return true, fs.FileMode(binary.LittleEndian.Uint16(acl[otherAt:]) & 0o7), nil
 }
 
-// aclGroup returns, if the POSIX ACL of f has a mask, which its group permission bits then are, the permissions of the
-// ACL's entry for the file's group, which the mask limits, less those that any of its entries for a named user lacks,
-// as such a user in that group has only its own, and those that every one of its entries for a named user or group
-// grants, as the mask limits it, or else 0o7 for both, as those bits are then all the group's, and the ACL has no such
-// entries.
+// aclGroup returns, if f's POSIX ACL has a mask, which its group permission bits then are, the permissions of the ACL's
+// entry for the file's group, less those any entry for a named user lacks, as such a user in that group has only its
+// own, and the permissions every entry for a named user or group grants, as the mask limits each. Otherwise, it returns
+// 0o7 for both, as the group permission bits are then all the group's, and the ACL has no named entries.
 func aclGroup(f *os.File) (group, named fs.FileMode, err error) {
 	acl, err := posixACL(f)
 	if err != nil {

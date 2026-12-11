@@ -292,7 +292,6 @@ func TestUint128Json(t *testing.T) {
 		c.Equal(in, out, "index %d", i)
 	}
 
-	// A JSON null leaves the value unchanged.
 	holder := struct{ U num128.Uint }{U: num128.UintFrom64(5)}
 	c.NoError(json.Unmarshal([]byte(`{"U":null}`), &holder))
 	c.Equal(num128.UintFrom64(5), holder.U)
@@ -347,10 +346,10 @@ func TestUintFromString(t *testing.T) {
 		{"0", num128.UintFrom64(0)},
 		{"1", num128.UintFrom64(1)},
 		{"42", num128.UintFrom64(42)},
-		{"18446744073709551615", num128.UintFrom64(math.MaxUint64)}, // MaxUint64
-		{"0x10", num128.UintFrom64(16)},                             // hex
-		{"0b1010", num128.UintFrom64(10)},                           // binary
-		{"010", num128.UintFrom64(8)},                               // octal
+		{"18446744073709551615", num128.UintFrom64(math.MaxUint64)},
+		{"0x10", num128.UintFrom64(16)},
+		{"0b1010", num128.UintFrom64(10)},
+		{"010", num128.UintFrom64(8)},
 		{"0X20", num128.UintFrom64(32)},
 		{"0xff", num128.UintFrom64(255)},
 		{"0XFF", num128.UintFrom64(255)},
@@ -398,7 +397,6 @@ func TestUintFromString(t *testing.T) {
 	_, err = num128.UintFromString("a" + strings.Repeat("é", 100))
 	c.True(utf8.ValidString(err.Error()), "%q", err)
 
-	// Out-of-range input returns an error along with the saturated bound.
 	for i, tc := range []struct {
 		input    string
 		expected num128.Uint
@@ -497,21 +495,18 @@ func TestAsBigFloat(t *testing.T) {
 	}
 }
 
-// TestAsFloat64SingleRounding verifies that AsFloat64 rounds the true 128-bit value once, matching big.Int.Float64,
-// rather than double-rounding float64(hi) and float64(lo).
 func TestAsFloat64SingleRounding(t *testing.T) {
 	c := check.New(t)
 
 	for _, tc := range []struct {
 		hi, lo uint64
 	}{
-		// The hi == 0 fast path.
 		{hi: 0, lo: 0},
 		{hi: 0, lo: 1},
 		{hi: 0, lo: 42},
 		{hi: 0, lo: math.MaxUint64},
 		{hi: 1, lo: 0}, // 2^64
-		// Values found to land 1 ULP off under the old double-rounding implementation.
+		// Values that double rounding misses by 1 ULP.
 		{hi: 4336635309391699200, lo: 17908815611234327373},
 		{hi: 129007619635537288, lo: 10901813878762727394},
 		{hi: 55833241962612916, lo: 10426898480789762980},
@@ -640,8 +635,8 @@ func TestOnesCount(t *testing.T) {
 	c.Equal(2, num128.UintFrom64(3).OnesCount()) // 0b11
 	c.Equal(64, num128.UintFrom64(math.MaxUint64).OnesCount())
 
-	c.Equal(1, num128.UintFromComponents(1, 0).OnesCount()) // Only one bit set in high part
-	c.Equal(2, num128.UintFromComponents(1, 1).OnesCount()) // One bit set in each half
+	c.Equal(1, num128.UintFromComponents(1, 0).OnesCount())
+	c.Equal(2, num128.UintFromComponents(1, 1).OnesCount())
 	c.Equal(128, num128.UintFromComponents(math.MaxUint64, math.MaxUint64).OnesCount())
 }
 
@@ -650,7 +645,7 @@ func TestBitOperations(t *testing.T) {
 
 	val := num128.UintFrom64(5) // 0b101
 
-	c.Equal(uint(1), val.Bit(0)) // LSB
+	c.Equal(uint(1), val.Bit(0))
 	c.Equal(uint(0), val.Bit(1))
 	c.Equal(uint(1), val.Bit(2))
 	c.Equal(uint(0), val.Bit(3))
@@ -663,15 +658,15 @@ func TestBitOperations(t *testing.T) {
 	c.Equal(uint(1), edges.Bit(64))
 	c.Equal(uint(1), edges.Bit(127))
 
-	result := val.SetBit(1, 1) // Set bit 1
+	result := val.SetBit(1, 1)
 	c.Equal(uint(1), result.Bit(1))
 	c.Equal(num128.UintFrom64(7), result) // 0b111
 
-	result = val.SetBit(0, 0) // Clear bit 0
+	result = val.SetBit(0, 0)
 	c.Equal(uint(0), result.Bit(0))
 	c.Equal(num128.UintFrom64(4), result) // 0b100
 
-	result = val.SetBit(65, 1) // Set bit 65 (in high part)
+	result = val.SetBit(65, 1)
 	c.Equal(uint(1), result.Bit(65))
 
 	result = num128.UintFromComponents(0xFF, 0).SetBit(66, 0)
@@ -699,7 +694,7 @@ func TestBitwiseOperations(t *testing.T) {
 
 	c.Equal(num128.UintFrom64(0b0010), val1.AndNot(val2)) // 2
 
-	// AndNot64 keeps the high bits, since the 64-bit operand has none to clear them with.
+	// AndNot64 keeps the high bits.
 	c.Equal(num128.UintFrom64(0b0010), val1.AndNot64(0b1100))
 	c.Equal(num128.UintFromComponents(5, 0b0010), num128.UintFromComponents(5, 0b1010).AndNot64(0b1100))
 
@@ -735,7 +730,7 @@ func TestShiftOperations(t *testing.T) {
 
 	val := num128.UintFrom64(5) // 0b101
 
-	c.Equal(val, val.LeftShift(0)) // No shift
+	c.Equal(val, val.LeftShift(0))
 	c.Equal(num128.UintFrom64(10), val.LeftShift(1))
 	c.Equal(num128.UintFrom64(20), val.LeftShift(2))
 
@@ -746,7 +741,7 @@ func TestShiftOperations(t *testing.T) {
 	c.Equal(num128.UintFromComponents(10, 0), result)
 
 	large := num128.UintFromComponents(5, 0)
-	c.Equal(large, large.RightShift(0)) // No shift
+	c.Equal(large, large.RightShift(0))
 
 	result = large.RightShift(64)
 	c.Equal(num128.UintFrom64(5), result)
@@ -811,10 +806,10 @@ func TestDivisionEdgeCases(t *testing.T) {
 	c.Equal(num128.UintFrom64(1), val.Div(val))
 
 	// A power-of-2 divisor takes the right-shift path.
-	c.Equal(num128.UintFrom64(10), num128.UintFrom64(80).Div64(8)) // 8 = 2^3
+	c.Equal(num128.UintFrom64(10), num128.UintFrom64(80).Div64(8))
 
 	c.Equal(num128.UintFrom64(2), num128.UintFrom64(42).Mod64(5))
-	c.Equal(num128.Uint{}, num128.UintFrom64(42).Mod64(1)) // mod 1 = 0
+	c.Equal(num128.Uint{}, num128.UintFrom64(42).Mod64(1))
 
 	q, r := num128.UintFrom64(42).DivMod64(5)
 	c.Equal(num128.UintFrom64(8), q)
@@ -883,7 +878,7 @@ func TestUintModSpecialCases(t *testing.T) {
 	c.Equal(expected2, mod2)
 
 	dividend3 := num128.UintFromComponents(0x123456789ABCDEF0, 0xFEDCBA9876543210)
-	divisor3 := num128.UintFromComponents(0x100000000000000, 0) // Single bit at position 56
+	divisor3 := num128.UintFromComponents(0x100000000000000, 0) // 2^120
 
 	mod3 := dividend3.Mod(divisor3)
 	c.True(mod3.LessThan(divisor3))
@@ -924,7 +919,7 @@ func TestDivMod128Functions(t *testing.T) {
 	c.Equal(num128.UintFrom64(1), q4)
 	c.Equal(num128.Uint{}, r4)
 
-	powerOf2 := num128.UintFromComponents(0x100000000000000, 0) // 2^56
+	powerOf2 := num128.UintFromComponents(0x100000000000000, 0) // 2^120
 	q5, r5 := dividend.DivMod(powerOf2)
 
 	result5 := q5.Mul(powerOf2).Add(r5)

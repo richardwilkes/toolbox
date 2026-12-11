@@ -31,13 +31,11 @@ func CloseIgnoringErrors(closer io.Closer) {
 	_ = closer.Close() //nolint:errcheck // intentionally ignoring any error
 }
 
-// DiscardAndCloseIgnoringErrors reads and discards any content remaining in the reader, then closes it. Draining lets a
-// keep-alive HTTP/1.1 connection be reused rather than discarded. The drain is bounded to drainOnCloseByteLimit bytes
-// and drainOnCloseTimeLimit of wall-clock time (the same bounds net/http applies when draining a response body on
-// Close), so an oversized or slow-trickling source can't make closing expensive. The time bound is enforced by closing
-// the reader out from under an in-flight read and returning without waiting for that read to finish, so the reader
-// must tolerate a concurrent Close (net/http client response bodies and os.File do; net/http server request bodies
-// don't, as their Close waits for the read to finish).
+// DiscardAndCloseIgnoringErrors reads and discards any content remaining in the reader, then closes it, so a keep-alive
+// HTTP/1.1 connection can be reused. The drain stops after drainOnCloseByteLimit bytes or drainOnCloseTimeLimit; on
+// timeout, the reader is closed under the in-flight read without waiting for it to finish, so it must tolerate a
+// concurrent Close (net/http client response bodies and os.File do; net/http server request bodies don't, as their
+// Close waits for the read to finish).
 func DiscardAndCloseIgnoringErrors(rc io.ReadCloser) {
 	drained := make(chan struct{})
 	go func() {
@@ -50,7 +48,7 @@ func DiscardAndCloseIgnoringErrors(rc io.ReadCloser) {
 		timer.Stop()
 	case <-timer.C:
 		// Don't wait for the in-flight read after closing: a net/http client response body's Close doesn't interrupt
-		// it, as net/http first spends up to its own time bound draining the body before closing the connection.
+		// it, as Close first drains the body for up to net/http's own time bound.
 	}
 	CloseIgnoringErrors(rc)
 }

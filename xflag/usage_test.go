@@ -19,8 +19,8 @@ import (
 	"github.com/richardwilkes/toolbox/v2/xflag"
 )
 
-// usageOutput defines a flag set with the given flags, applies SetUsage with hiddenFlags, and returns the text the
-// resulting Usage function emits. Writing to a bytes.Buffer is detected as a dumb terminal, so no escape codes appear.
+// usageOutput applies SetUsage, with hiddenFlags, to a flag set with three flags and returns the usage text it emits. A
+// bytes.Buffer is detected as a dumb terminal, so no escape codes appear.
 func usageOutput(t *testing.T, hiddenFlags ...string) string {
 	t.Helper()
 	fs := flag.NewFlagSet("xflag-test", flag.ContinueOnError)
@@ -79,7 +79,7 @@ func TestSetUsageAlignsDescriptionsByDisplayWidth(t *testing.T) {
 	c.Contains(out, "\n  -詳細           Verbose\n")
 }
 
-// listValue's String panics on its zero value, which the flag package's contract permits it to be called with.
+// listValue's String panics on its zero value, with which the flag package may call it.
 type listValue struct{ p *[]string }
 
 func (l listValue) String() string { return strings.Join(*l.p, ",") }

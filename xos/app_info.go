@@ -36,11 +36,10 @@ var (
 	// License holds a one-line description of the license the software is distributed under, such as "Mozilla Public
 	// License 2.0", not the full license text.
 	License string
-	// AppVersion holds the application's version. If not set explicitly, it is the main module's version (without a
-	// leading 'v', or the "+dirty" suffix of a modified checkout, which VCSModified tells instead), or "0.0" if that is
-	// unavailable, or is the pseudo-version of a commit with no tagged version before it, which tells only the commit's
-	// time and revision. The module version is available in binaries built with `go install <package>@<version>`, or
-	// since Go 1.24, with `go build` in a VCS checkout, which gives a pseudo-version for a commit that isn't tagged.
+	// AppVersion holds the application's version. If not set explicitly, it is the main module's version without its
+	// leading 'v' or "+dirty" suffix, or "0.0" if that is unavailable or is the pseudo-version of a commit with no
+	// tagged version before it. The module version is available in binaries built with `go install <package>@<version>`
+	// or, since Go 1.24, with `go build` in a VCS checkout.
 	AppVersion string
 	// VCSName holds the name of the version control system, from the "vcs" build setting.
 	VCSName string
@@ -112,9 +111,9 @@ func init() {
 	}
 }
 
-// moduleVersion returns version, the main module's version, as AppVersion takes it, or "" if it has none.
+// moduleVersion returns version without its leading 'v' or "+dirty" suffix (VCSModified reports that instead), or "" if
+// it is "(devel)" or the pseudo-version of a commit with no tagged version before it.
 func moduleVersion(version string) string {
-	// Without the suffix go build adds for a modified checkout, which VCSModified tells instead.
 	version = strings.TrimSuffix(strings.TrimLeft(version, "v"), "+dirty")
 	if version == "(devel)" || isBasePseudoVersion(version) {
 		return ""
@@ -123,7 +122,7 @@ func moduleVersion(version string) string {
 }
 
 // isBasePseudoVersion reports whether version, without its leading 'v', is the pseudo-version of a commit with no
-// tagged version before it, "X.0.0-yyyymmddhhmmss-abcdefabcdef", as go build gives an untagged checkout.
+// tagged version before it: "X.0.0-yyyymmddhhmmss-abcdefabcdef".
 func isBasePseudoVersion(version string) bool {
 	major, rest, ok := strings.Cut(version, ".0.0-")
 	timestamp, revision, _ := strings.Cut(rest, "-")
@@ -154,8 +153,7 @@ func markAppVersionModified(in string) string {
 	return in
 }
 
-// CopyrightYears returns the copyright years, either as a single year or as a range of years, e.g. "2025" or
-// "2016-2025".
+// CopyrightYears returns the copyright years as a single year or a range, e.g. "2025" or "2016-2025".
 func CopyrightYears() string {
 	years := CopyrightStartYear
 	if CopyrightEndYear != "" && CopyrightEndYear != CopyrightStartYear {
@@ -168,7 +166,7 @@ func CopyrightYears() string {
 	return years
 }
 
-// Copyright returns the copyright notice. If no copyright years have been set, an empty string will be returned.
+// Copyright returns the copyright notice, or an empty string if no copyright years have been set.
 func Copyright() string {
 	var buf strings.Builder
 	years := CopyrightYears()

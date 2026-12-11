@@ -96,14 +96,12 @@ func ExtractJSONBodyWithLimit(req *http.Request, data any, maxBytes int64) error
 	return nil
 }
 
-// ClientIP determines the client's IP address. Since a client can send any X-Forwarded-For or Forwarded header, these
-// are consulted only when the request came from a trusted proxy, taken to be a peer with a loopback, private, or
-// link-local address. The X-Forwarded-For header, or failing that the Forwarded header, is then walked from the
-// nearest hop outward, past further trusted proxies, and the first address that is not one is returned; if every hop
-// is a trusted proxy, the furthest is returned. Otherwise, or if neither header is present or a hop is not a valid IP,
-// the IP from RemoteAddr is returned. Returns nil if RemoteAddr does not hold a valid IP.
+// ClientIP returns the client's IP address. As a client can send any X-Forwarded-For or Forwarded header, these are
+// consulted only when the peer is a trusted proxy, one with a loopback, private, or link-local address. The
+// X-Forwarded-For header, or failing that the Forwarded header, is walked from the nearest hop outward, and the first
+// address that is not a trusted proxy is returned, or the furthest if all are. If no header is present, the peer is not
+// trusted, or the walk reaches an invalid IP, the IP from RemoteAddr is returned, or nil if it has none.
 func ClientIP(req *http.Request) net.IP {
-	// RemoteAddr is in the form "IP:port", we take the IP part.
 	host, _, err := net.SplitHostPort(req.RemoteAddr)
 	if err != nil {
 		return nil

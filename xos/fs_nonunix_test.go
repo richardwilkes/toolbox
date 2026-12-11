@@ -13,14 +13,14 @@ package xos_test
 
 import "testing"
 
-// fileSizeLimit skips the test, as only Unix has a limit on the size of the files a process writes to set.
+// fileSizeLimit skips the test, as only Unix has a file size limit to set.
 func fileSizeLimit(t *testing.T) int64 {
 	t.Helper()
 	t.Skip("only Unix has a file size limit to set")
 	return 0
 }
 
-// limitFileSize skips the test, as only Unix has a limit on the size of the files a process writes to set.
+// limitFileSize skips the test, as only Unix has a file size limit to set.
 func limitFileSize(t *testing.T, _ int64, _ func()) {
 	t.Helper()
 	t.Skip("only Unix has a file size limit to set")

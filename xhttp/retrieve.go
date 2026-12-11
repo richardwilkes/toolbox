@@ -38,9 +38,9 @@ func hasSchemePrefix(s, prefix string) bool {
 	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
 
-// RetrieveData loads the bytes from the given file path or URL with scheme file, http, or https. If client is nil and a
-// network request is necessary, the http.DefaultClient will be used. No limit is placed on the amount of data that will
-// be read; use RetrieveDataWithLimit if the source is untrusted.
+// RetrieveData loads the bytes from the given file path or URL with scheme file, http, or https. If client is nil,
+// http.DefaultClient is used for a network request. No limit is placed on the amount read; use RetrieveDataWithLimit
+// for an untrusted source.
 func RetrieveData(ctx context.Context, client *http.Client, filePathOrURL string) ([]byte, error) {
 	return RetrieveDataWithLimit(ctx, client, filePathOrURL, 0)
 }
@@ -52,9 +52,7 @@ func RetrieveDataWithLimit(ctx context.Context, client *http.Client, filePathOrU
 	if err != nil {
 		return nil, err
 	}
-	// Drain (within bounds) any unread body before closing so an HTTP/1.1 keep-alive connection can be reused. This
-	// matters on the over-limit path, where the LimitReader stops before EOF and would otherwise leave the body
-	// undrained.
+	// Drain, within bounds, any unread body, as the over-limit path leaves, so a keep-alive connection can be reused.
 	defer xio.DiscardAndCloseIgnoringErrors(r)
 	var reader io.Reader = r
 	enforceLimit := maxBytes > 0 && maxBytes != math.MaxInt64
@@ -72,9 +70,8 @@ func RetrieveDataWithLimit(ctx context.Context, client *http.Client, filePathOrU
 }
 
 // StreamData returns an io.ReadCloser that streams the data from the given file path or URL with scheme file, http, or
-// https. If client is nil and a network request is necessary, the http.DefaultClient will be used. A non-2xx HTTP
-// status is returned as an error. The caller is responsible for closing the returned ReadCloser; for network requests,
-// the entire stream should be read to allow reuse of the underlying connection.
+// https. If client is nil, http.DefaultClient is used for a network request. A non-2xx HTTP status is returned as an
+// error. The caller must close the result, first reading a network response to the end so its connection can be reused.
 func StreamData(ctx context.Context, client *http.Client, filePathOrURL string) (io.ReadCloser, error) {
 	if HasHTTPOrFileURLPrefix(filePathOrURL) {
 		u, err := url.Parse(filePathOrURL)
@@ -120,14 +117,13 @@ func StreamData(ctx context.Context, client *http.Client, filePathOrURL string) 
 	return r, nil
 }
 
-// fileURLToPath converts a parsed file URL into a local filesystem path. Only local file URLs are supported, so a
-// non-empty host other than "localhost" is rejected, since os.Open cannot reach it.
+// fileURLToPath converts a file URL to a local path, rejecting a host other than "localhost", which os.Open cannot
+// reach.
 func fileURLToPath(u *url.URL) (string, error) {
 	host := u.Host
 	p := u.Path
 	if runtime.GOOS == xos.WindowsOS && len(host) == 2 && host[1] == ':' && isASCIILetter(host[0]) {
-		// A file URL written as file://C:/path (two slashes rather than three) puts the drive letter in the host. Fold
-		// it back into the path so it is treated as a local drive rather than an unreachable remote host.
+		// A two-slash URL such as file://C:/path puts the drive letter in the host; fold it back into the path.
 		p = host + p
 		host = ""
 	}
@@ -144,9 +140,8 @@ func fileURLToPath(u *url.URL) (string, error) {
 	return p, nil
 }
 
-// redactURL returns filePathOrURL with the password in a URL's userinfo replaced by "***", as net/http does in its
-// errors, for use in an error message. It works on the text, finding the userinfo as url.Parse does, so it also covers
-// a URL that url.Parse rejects.
+// redactURL returns filePathOrURL with the password of a URL's userinfo replaced by "***", as net/http does in its
+// errors. It finds the userinfo in the text as url.Parse does, so it also covers a URL url.Parse rejects.
 func redactURL(filePathOrURL string) string {
 	if !HasHTTPOrFileURLPrefix(filePathOrURL) {
 		return filePathOrURL

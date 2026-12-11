@@ -113,7 +113,6 @@ func TestSubmitAfterShutdown(t *testing.T) {
 		c.True(q.Submit(func() { atomic.AddInt32(&ran, 1) }))
 		q.Shutdown()
 
-		// Submitting after Shutdown must not panic ("send on closed channel"); it is rejected and dropped.
 		var late int32
 		c.False(q.Submit(func() { atomic.AddInt32(&late, 1) }))
 		c.Equal(int32(1), atomic.LoadInt32(&ran))
@@ -131,14 +130,12 @@ func TestSubmitConcurrentWithShutdown(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				for range 100 {
-					// Whether accepted or rejected, this must never panic on a closed channel.
 					q.Submit(func() {})
 				}
 			}()
 		}
 		q.Shutdown()
 		wg.Wait()
-		// Any submission that races in after Shutdown is simply rejected.
 		c.False(q.Submit(func() {}))
 	})
 }
@@ -153,7 +150,7 @@ func TestShutdownIdempotent(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				q.Shutdown() // Every concurrent caller must return without panicking on a double close.
+				q.Shutdown()
 			}()
 		}
 		wg.Wait()

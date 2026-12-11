@@ -62,7 +62,7 @@ func TestFileIsReadable(t *testing.T) {
 	c.NoError(os.WriteFile(file, []byte("test content"), 0o644))
 	c.True(xos.FileIsReadable(file))
 
-	if runtime.GOOS != xos.WindowsOS { // Windows seems to ignore the write-only permission and give it read access too
+	if runtime.GOOS != xos.WindowsOS { // Windows has no write-only mode
 		noReadFile := filepath.Join(tmpDir, "not-readable.txt")
 		c.NoError(os.WriteFile(noReadFile, []byte("test content"), 0o200))
 		c.False(xos.FileIsReadable(noReadFile))
@@ -380,8 +380,8 @@ func TestCopy(t *testing.T) {
 		c.HasError(xos.Copy(os.DevNull, filepath.Join(tmpDir, "devnull")))
 	}
 
-	// A file whose size isn't that of what reading it gives, as in /proc and /sys, or that can't seek, whatever its size,
-	// as in debugfs and efivarfs, is copied as reading it gives.
+	// A file whose size isn't that of what reading it gives, as in /proc and /sys, or that can't seek, whatever its
+	// size, as in debugfs and efivarfs, is copied as reading it gives.
 	if runtime.GOOS == xos.LinuxOS {
 		for _, src := range []string{
 			"/proc/version",
@@ -427,9 +427,8 @@ func TestCopy(t *testing.T) {
 	}
 }
 
-// TestCopyWithMaskClearingOwnerWrite verifies that a mask which strips the owner's write bit does not abort a copy
-// partway. Before the fix, destination directories were created without owner write, so creating files inside them
-// failed with a permission error.
+// TestCopyWithMaskClearingOwnerWrite verifies that a mask clearing the owner's write bit doesn't keep a copy from
+// creating files in the directories it creates.
 func TestCopyWithMaskClearingOwnerWrite(t *testing.T) {
 	if runtime.GOOS == xos.WindowsOS {
 		t.Skip("POSIX permission semantics not applicable on Windows")
@@ -440,7 +439,6 @@ func TestCopyWithMaskClearingOwnerWrite(t *testing.T) {
 	c := check.New(t)
 	setUmask(t, 0o022) // which leaves the copies the modes asked for, as the source tree has no group or other write
 
-	// Build a small source tree and normalize its modes so the assertions are deterministic regardless of umask.
 	srcDir := filepath.Join(t.TempDir(), "src")
 	c.NoError(os.MkdirAll(filepath.Join(srcDir, "sub"), 0o755))
 	content := []byte("payload")
@@ -450,8 +448,7 @@ func TestCopyWithMaskClearingOwnerWrite(t *testing.T) {
 	c.NoError(os.Chmod(srcDir, 0o755))
 
 	dstDir := filepath.Join(t.TempDir(), "dst")
-	// Restore owner write on the copied directories so t.TempDir cleanup can remove the tree. Registered after
-	// t.TempDir, so it runs before the temp dir removal (cleanups run in LIFO order).
+	// Registered after t.TempDir, so it runs before the tree is removed, which needs owner write.
 	t.Cleanup(func() {
 		c.NoError(os.Chmod(dstDir, 0o700))
 		c.NoError(os.Chmod(filepath.Join(dstDir, "sub"), 0o700))
@@ -573,11 +570,10 @@ func TestFailedCopyLeavesDestination(t *testing.T) {
 	}
 }
 
-// TestCopySymlinkReplacesDestinationAndCreatesParents verifies that copying a symlink overwrites an existing
-// destination other than one it resolves through, matching the overwrite behavior of the regular-file path and making
-// tree copies containing symlinks idempotent, that it leaves the destination in place if the link can't be created
-// there, that it needs no path longer than the destination's, nor to read the destination's directory, and that it
-// creates any missing parent directories of the destination.
+// TestCopySymlinkReplacesDestinationAndCreatesParents verifies that copying a symlink replaces an existing destination
+// other than one it resolves through, leaves the destination in place if the link can't be created there, needs no path
+// longer than the destination's nor to read the destination's directory, and creates any missing parent directories of
+// the destination.
 func TestCopySymlinkReplacesDestinationAndCreatesParents(t *testing.T) {
 	c := check.New(t)
 
@@ -871,10 +867,10 @@ func TestCopyChecksFailWhenPathsCannotBeLookedUp(t *testing.T) {
 	c := check.New(t)
 	c.Chdir(c.TempDir())
 	// "in" leads to dir, in which "link" can be looked up from the working directory, but not "source", where it leads,
-	// nor "chain1". It leads there a name at a time, through a symlink "in" in each directory on the way, leading to the
-	// next one's or, from the last, to dir, so that no symlink target is long, as XFS takes none of 1024 bytes or more,
-	// and macOS fails a path that would be too long with a symlink's target in place of its name. That is 21 symlinks on
-	// Linux, of the 40 it follows.
+	// nor "chain1". It leads there a name at a time, through a symlink "in" in each directory on the way, leading to
+	// the next one's or, from the last, to dir, so that no symlink target is long, as XFS takes none of 1024 bytes or
+	// more, and macOS fails a path that would be too long with a symlink's target in place of its name. That is 21
+	// symlinks on Linux, of the 40 it follows.
 	dir := longPath(maxPathLen(t) - len("/link"))
 	c.NoError(os.MkdirAll(dir, 0o755))
 	names := strings.Split(dir, string(filepath.Separator))

@@ -77,9 +77,8 @@ func testConversion[T fixed.Dx](t *testing.T) {
 	c.Equal(fixed64.Maximum[T](), fixed64.FromInteger[T](uint64(math.MaxUint64)))
 }
 
-// TestFromFloatRoundsToFloatPrecision verifies that FromFloat rounds the float to the decimal digits its type reliably
-// holds before truncating, so representation and arithmetic noise is dropped: 0.29 is held as 0.28999999999999998,
-// which would truncate to 0.28. Digits beyond the fixed-point precision are still truncated rather than rounded.
+// TestFromFloatRoundsToFloatPrecision verifies that FromFloat rounds to the decimal digits the float type reliably
+// holds, then truncates to the type's precision: 0.29 is held as 0.28999999999999998, which would truncate to 0.28.
 func TestFromFloatRoundsToFloatPrecision(t *testing.T) {
 	c := check.New(t)
 	c.Equal("0.29", fixed64.FromFloat[fixed.D2](0.29).String())
@@ -95,8 +94,6 @@ func TestFromFloatRoundsToFloatPrecision(t *testing.T) {
 	c.Equal("0.8", fixed64.FromFloat[fixed.D2](math.Nextafter32(0.8, 0)).String())
 }
 
-// TestFromFloatMatchesFixed128 verifies that fixed64.FromFloat and fixed128.FromFloat agree across precisions and many
-// ordinary float inputs.
 func TestFromFloatMatchesFixed128(t *testing.T) {
 	checkFromFloatMatchesFixed128[fixed.D1](t)
 	checkFromFloatMatchesFixed128[fixed.D2](t)
@@ -110,15 +107,14 @@ func checkFromFloatMatchesFixed128[T fixed.Dx](t *testing.T) {
 	c := check.New(t)
 	mult := float64(fixed64.Multiplier[T]())
 	for i := -1000; i <= 1000; i++ {
-		// i units of the smallest representable step are terminating decimals whose float64 value often lands just
-		// below an integer after scaling (e.g. 0.29), which is exactly where truncation diverged from rounding.
+		// Multiples of the smallest step often scale to just below an integer (e.g. 0.29), where truncating
+		// representation noise would lose a step.
 		v := float64(i) / mult
 		c.Equal(fixed128.FromFloat[T](v).String(), fixed64.FromFloat[T](v).String(), "value %v", v)
 	}
 }
 
-// TestMulDivSaturate verifies that Mul and Div saturate to Maximum/Minimum when the result overflows the int64 storage,
-// rather than wrapping to a garbage value, matching the saturation behavior of Floor/Ceil/Round.
+// TestMulDivSaturate verifies that Mul and Div saturate when the result overflows int64.
 func TestMulDivSaturate(t *testing.T) {
 	c := check.New(t)
 	maximum := fixed64.Maximum[fixed.D2]()
@@ -128,20 +124,18 @@ func TestMulDivSaturate(t *testing.T) {
 	half := fixed64.FromStringForced[fixed.D2]("0.5")
 	negHalf := fixed64.FromStringForced[fixed.D2]("-0.5")
 
-	// Mul overflow saturates to the correct extreme based on sign.
 	c.Equal(maximum, maximum.Mul(two))
 	c.Equal(minimum, minimum.Mul(two))
 	c.Equal(minimum, maximum.Mul(negTwo))
 	c.Equal(maximum, minimum.Mul(negTwo))
 
-	// Div by a magnitude < 1 magnifies and can overflow; it must saturate too.
+	// Dividing by a magnitude below 1 can overflow.
 	c.Equal(maximum, maximum.Div(half))
 	c.Equal(minimum, minimum.Div(half))
 	c.Equal(minimum, maximum.Div(negHalf))
 	c.Equal(maximum, fixed64.FromStringForced[fixed.D2]("90000000000000000").Div(half))
 
-	// A multiply whose int64 intermediate overflows but whose final result still fits must compute correctly, not
-	// saturate (this exercises the 128-bit path without overflow).
+	// A product that overflows int64 only before division by the multiplier must not saturate.
 	c.Equal("10000000000000000",
 		fixed64.FromInteger[fixed.D2](100000000).Mul(fixed64.FromInteger[fixed.D2](100000000)).String())
 	// With a fractional operand, the product must be divided by the multiplier only after multiplying.
@@ -222,7 +216,7 @@ func testMod[T fixed.Dx](t *testing.T) {
 	c.Equal(fixed64.FromInteger[T](1), fixed64.FromInteger[T](3).Mod(fixed64.FromInteger[T](2)))
 	c.Equal(fixed64.FromStringForced[T]("0.3"), fixed64.FromStringForced[T]("9.3").Mod(fixed64.FromInteger[T](3)))
 	c.Equal(fixed64.FromStringForced[T]("0.1"), fixed64.FromStringForced[T]("3.1").Mod(fixed64.FromStringForced[T]("0.2")))
-	// The quotient, 1e12 divided by the smallest step, does not fit the type.
+	// The quotient, 1e12 divided by the smallest step, does not fit the type at D4 and up.
 	c.Equal(fixed64.Int[T](0), fixed64.FromInteger[T](1000000000000).Mod(fixed64.Int[T](1)))
 }
 
@@ -529,7 +523,6 @@ func testCheckedAs[T fixed.Dx](t *testing.T) {
 	c.NoError(err)
 	c.True(floatResult > 42.4 && floatResult < 42.6)
 
-	// Values whose shortest float representation uses an exponent should still convert
 	million := fixed64.FromInteger[T](1000000)
 	floatResult, err = million.AsFloatChecked[float64]()
 	c.NoError(err)
@@ -727,7 +720,6 @@ func testFromStringEdgeCases[T fixed.Dx](t *testing.T) {
 
 	val, err = fixed64.FromString[T]("0.123456789012345678901234567890")
 	c.NoError(err)
-	// Just verify it doesn't panic and produces a reasonable result
 	c.NotEqual("", val.String())
 	c.HasPrefix(val.String(), "0.1")
 
@@ -758,23 +750,21 @@ func TestFloorCeilRoundExtremes(t *testing.T) {
 func testFloorCeilRoundExtremes[T fixed.Dx](t *testing.T) {
 	c := check.New(t)
 	zero := fixed64.FromInteger[T](0)
-	// The whole-number floor of Minimum() and ceiling of Maximum() are not representable, so these saturate rather than
-	// overflowing into a wrapped-around value.
+	// The floor of Minimum() and ceiling of Maximum() are not representable, so they saturate rather than wrapping.
 	c.Equal(fixed64.Minimum[T](), fixed64.Minimum[T]().Floor())
 	c.Equal(fixed64.Maximum[T](), fixed64.Maximum[T]().Ceil())
 	// The extreme that already rounds toward zero stays representable.
 	c.True(fixed64.Minimum[T]().Ceil() > fixed64.Minimum[T]())
 	c.True(fixed64.Maximum[T]().Floor() < fixed64.Maximum[T]())
-	// Whether Round() of an extreme saturates depends on the precision's fractional bits, but it must never wrap around
-	// to the opposite sign or out of range.
+	// Whether Round() of an extreme saturates depends on the precision, but it must never wrap around.
 	c.True(fixed64.Minimum[T]().Round() < zero)
 	c.True(fixed64.Minimum[T]().Round() >= fixed64.Minimum[T]())
 	c.True(fixed64.Maximum[T]().Round() > zero)
 	c.True(fixed64.Maximum[T]().Round() <= fixed64.Maximum[T]())
 }
 
-// TestOutOfRangeSaturates verifies that a value too large for the type to hold converts to Maximum/Minimum rather than
-// to 0.
+// TestOutOfRangeSaturates verifies that FromFloat saturates a value too large for the type, including an infinity, and
+// converts NaN to 0 without panicking.
 func TestOutOfRangeSaturates(t *testing.T) {
 	testOutOfRangeSaturates[fixed.D1](t)
 	testOutOfRangeSaturates[fixed.D2](t)
@@ -789,28 +779,22 @@ func testOutOfRangeSaturates[T fixed.Dx](t *testing.T) {
 	maximum := fixed64.Maximum[T]()
 	minimum := fixed64.Minimum[T]()
 
-	// The float just past the top of the range, and one far beyond it, both saturate.
 	beyond := maximum.AsFloat[float64]() * 1.1
 	c.Equal(maximum, fixed64.FromFloat[T](beyond))
 	c.Equal(minimum, fixed64.FromFloat[T](-beyond))
 	c.Equal(maximum, fixed64.FromFloat[T](math.MaxFloat64))
 	c.Equal(minimum, fixed64.FromFloat[T](-math.MaxFloat64))
 
-	// Infinities saturate to the matching extreme rather than becoming 0.
 	c.Equal(maximum, fixed64.FromFloat[T](math.Inf(1)))
 	c.Equal(minimum, fixed64.FromFloat[T](math.Inf(-1)))
 
-	// NaN has no meaningful extreme to saturate toward, so it becomes 0. It must not panic: big.Float.SetFloat64,
-	// which the conversion routes through, panics on a NaN.
 	c.NotPanics(func() { c.Equal(fixed64.Int[T](0), fixed64.FromFloat[T](math.NaN())) })
 
-	// A value that fits is unaffected by any of the above.
 	c.Equal(fixed64.FromInteger[T](3), fixed64.FromFloat[T](3.0))
 }
 
-// TestFromStringOutOfRangeReportsAndSaturates verifies that FromString reports an out-of-range value while still
-// handing back the saturated bound, so that FromStringForced — which discards the error — is left with the nearest
-// representable value instead of 0. It also covers the exponent path.
+// TestFromStringOutOfRangeReportsAndSaturates verifies that FromString reports an out-of-range value while returning
+// the saturated bound.
 func TestFromStringOutOfRangeReportsAndSaturates(t *testing.T) {
 	c := check.New(t)
 	maximum := fixed64.Maximum[fixed.D4]()
@@ -822,7 +806,7 @@ func TestFromStringOutOfRangeReportsAndSaturates(t *testing.T) {
 	}{
 		{str: "1e300", want: maximum},                  // exponent form, beyond the range
 		{str: "-1e300", want: minimum},                 //
-		{str: "1e400", want: maximum},                  // beyond float64 itself, so ParseFloat reports a range error
+		{str: "1e400", want: maximum},                  // beyond float64 itself
 		{str: "-1e400", want: minimum},                 //
 		{str: "1000000000000000", want: maximum},       // plain decimal, overflows once scaled
 		{str: "-1000000000000000", want: minimum},      //
@@ -838,7 +822,7 @@ func TestFromStringOutOfRangeReportsAndSaturates(t *testing.T) {
 		c.Equal(tc.want, fixed64.FromStringForced[fixed.D4](tc.str), "%q forced", tc.str)
 	}
 
-	// A malformed string is a different failure: there is no nearest value, so it stays 0.
+	// A malformed string has no nearest value, so it stays 0.
 	for _, str := range []string{"abc", "1.2.3", "", "1e99999999999999999999x", "-", "+", ".", "-.", ","} {
 		v, err := fixed64.FromString[fixed.D4](str)
 		c.HasError(err, "%q should be rejected", str)

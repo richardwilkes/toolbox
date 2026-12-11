@@ -123,8 +123,7 @@ retry:
 		}
 		r.file = file
 	}
-	// Only rotate a file that already has content. A single write >= MaxSize into an empty file must still be written;
-	// rotating would reset the size to 0 and loop forever without making progress.
+	// Only rotate a file that has content; rotating an empty one for a write >= MaxSize would loop forever.
 	if rotateErr == nil && r.size > 0 && r.size+int64(len(b)) >= r.cfg.MaxSize {
 		rotateErr = r.rotate()
 		goto retry

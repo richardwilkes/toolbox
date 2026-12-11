@@ -49,8 +49,7 @@ func TestRetrieveData_FileURL(t *testing.T) {
 	content := []byte("hello fileurl")
 	c.NoError(os.WriteFile(file, content, 0o600))
 	p := filepath.ToSlash(file) // ToSlash is necessary for Windows compatibility
-	// A Windows path starts with a drive letter rather than a separator, so the localhost form needs a leading slash to
-	// keep the drive letter from running into the host portion of the URL.
+	// A Windows path starts with a drive letter, which needs a leading slash to stay out of the host.
 	rooted := p
 	if !strings.HasPrefix(rooted, "/") {
 		rooted = "/" + rooted
@@ -73,7 +72,7 @@ func TestStreamData_FileURLWindowsDrivePath(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "retrieve_test_drive.txt")
 	content := []byte("hello drive")
 	c.NoError(os.WriteFile(file, content, 0o600))
-	// On Windows, filepath.ToSlash(file) yields something like C:/Users/...; the file URL becomes file:///C:/Users/...
+	// The three-slash form, file:///C:/..., has an empty host.
 	fileURL := "file:///" + filepath.ToSlash(file)
 	r, err := xhttp.StreamData(context.Background(), nil, fileURL)
 	c.NoError(err)
@@ -91,8 +90,7 @@ func TestStreamData_FileURLWindowsDriveHost(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "retrieve_test_drive_host.txt")
 	content := []byte("hello drive host")
 	c.NoError(os.WriteFile(file, content, 0o600))
-	// A two-slash form such as "file://" followed by C:/Users/... puts the drive letter in the URL host; it must still
-	// resolve to a local path.
+	// The two-slash form, file://C:/..., puts the drive letter in the host.
 	fileURL := "file://" + filepath.ToSlash(file)
 	r, err := xhttp.StreamData(context.Background(), nil, fileURL)
 	c.NoError(err)
@@ -105,7 +103,7 @@ func TestStreamData_FileURLWindowsDriveHost(t *testing.T) {
 func TestRetrieveDataWithLimit(t *testing.T) {
 	c := check.New(t)
 	file := filepath.Join(t.TempDir(), "retrieve_test_limit.txt")
-	content := []byte("0123456789") // 10 bytes
+	content := []byte("0123456789")
 	c.NoError(os.WriteFile(file, content, 0o600))
 
 	data, err := xhttp.RetrieveDataWithLimit(context.Background(), nil, file, 100)
@@ -124,7 +122,7 @@ func TestRetrieveDataWithLimit(t *testing.T) {
 	c.NoError(err)
 	c.Equal(content, data)
 
-	// math.MaxInt64 also effectively means no limit.
+	// math.MaxInt64 also means no limit.
 	data, err = xhttp.RetrieveDataWithLimit(context.Background(), nil, file, math.MaxInt64)
 	c.NoError(err)
 	c.Equal(content, data)
@@ -139,12 +137,10 @@ func TestRetrieveDataWithLimit_HTTPOverLimitDrainsForReuse(t *testing.T) {
 	defer server.Close()
 	client := server.Client()
 
-	// The first request exceeds the limit and must still return the limit error.
 	_, err := xhttp.RetrieveDataWithLimit(context.Background(), client, server.URL, 16)
 	c.HasError(err)
 
-	// Because the over-limit body was drained before the connection was closed, the keep-alive connection is returned
-	// to the idle pool and the follow-up request reuses it rather than dialing a new one.
+	// The over-limit body was drained, so the follow-up request reuses the keep-alive connection.
 	var reused bool
 	trace := &httptrace.ClientTrace{
 		GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused },

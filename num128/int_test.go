@@ -437,7 +437,6 @@ func TestInt128Json(t *testing.T) {
 		c.Equal(in, out, "index %d", i)
 	}
 
-	// A JSON null leaves the value unchanged.
 	holder := struct{ I num128.Int }{I: num128.IntFrom64(-5)}
 	c.NoError(json.Unmarshal([]byte(`{"I":null}`), &holder))
 	c.Equal(num128.IntFrom64(-5), holder.I)
@@ -523,14 +522,14 @@ func TestIntFromString(t *testing.T) {
 		{"42", num128.IntFrom64(42)},
 		{"-42", num128.IntFrom64(-42)},
 		{"+123", num128.IntFrom64(123)},
-		{"9223372036854775807", num128.IntFrom64(math.MaxInt64)},  // MaxInt64
-		{"-9223372036854775808", num128.IntFrom64(math.MinInt64)}, // MinInt64
-		{"0x10", num128.IntFrom64(16)},                            // hex
-		{"-0x10", num128.IntFrom64(-16)},                          // negative hex
-		{"0b1010", num128.IntFrom64(10)},                          // binary
-		{"-0b1010", num128.IntFrom64(-10)},                        // negative binary
-		{"010", num128.IntFrom64(8)},                              // octal
-		{"-010", num128.IntFrom64(-8)},                            // negative octal
+		{"9223372036854775807", num128.IntFrom64(math.MaxInt64)},
+		{"-9223372036854775808", num128.IntFrom64(math.MinInt64)},
+		{"0x10", num128.IntFrom64(16)},
+		{"-0x10", num128.IntFrom64(-16)},
+		{"0b1010", num128.IntFrom64(10)},
+		{"-0b1010", num128.IntFrom64(-10)},
+		{"010", num128.IntFrom64(8)},
+		{"-010", num128.IntFrom64(-8)},
 		{maxInt128AsStr, num128.MaxInt},
 		{minInt128AsStr, num128.MinInt},
 	}
@@ -567,7 +566,6 @@ func TestIntFromString(t *testing.T) {
 		c.HasError(err, "index %d", i)
 	}
 
-	// Out-of-range input returns an error along with the saturated bound.
 	for i, tc := range []struct {
 		input    string
 		expected num128.Int
@@ -600,7 +598,7 @@ func TestIntFromComponents(t *testing.T) {
 	}{
 		{0, 0, "0"},
 		{0, 1, "1"},
-		{math.MaxUint64, math.MaxUint64, "-1"}, // Two's complement representation of -1
+		{math.MaxUint64, math.MaxUint64, "-1"},
 		{0x7FFFFFFFFFFFFFFF, math.MaxUint64, "170141183460469231731687303715884105727"}, // MaxInt
 		{0x8000000000000000, 0, "-170141183460469231731687303715884105728"},             // MinInt
 	}
@@ -671,7 +669,7 @@ func TestIntAsFloat64(t *testing.T) {
 	negVal := num128.IntFromComponents(math.MaxUint64, math.MaxUint64-1) // -2
 	c.Equal(-2.0, negVal.AsFloat64())
 
-	// -2^64, where hi == MaxUint64 and lo == 0
+	// -2^64
 	negVal = num128.IntFromComponents(math.MaxUint64, 0)
 	c.Equal(-18446744073709551616.0, negVal.AsFloat64())
 

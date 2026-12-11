@@ -368,9 +368,7 @@ func (u Uint) AsFloat64() float64 {
 	if u.hi == 0 {
 		return float64(u.lo)
 	}
-	// More than 64 bits won't fit in a float64's 53-bit significand, and float64(hi)*2^64 + float64(lo) would round
-	// twice (once per operand) and can land 1 ULP off. Instead, round the true 128-bit value once (nearest, ties to
-	// even): keep the top 53 bits and decide the rounding from the bits being dropped.
+	// Round once (nearest, ties to even): float64(hi)*2^64 + float64(lo) rounds more than once and can be 1 ULP off.
 	drop := uint(u.BitLen() - 53) // in [12, 75] since BitLen is in [65, 128] here
 	m := u.RightShift(drop).lo    // the top 53 significand bits; fits in a uint64
 	if u.Bit(int(drop)-1) == 1 {  // round bit set
@@ -732,10 +730,10 @@ func (u Uint) Div(n Uint) Uint {
 		if n.lo == 0 {
 			panic(divByZero)
 		}
-		if n.lo == 1 { // divide by 1
+		if n.lo == 1 {
 			return u
 		}
-		if u.hi == 0 { // 64-bit division only
+		if u.hi == 0 {
 			u.lo /= n.lo
 			return u
 		}
@@ -751,8 +749,8 @@ func (u Uint) Div(n Uint) Uint {
 		return u.RightShift(nTrailing0)
 	}
 	if cmp := u.Cmp(n); cmp < 0 {
-		return Uint{} // nothing but remainder
-	} else if cmp == 0 { // division by same value
+		return Uint{}
+	} else if cmp == 0 {
 		return Uint{lo: 1}
 	}
 	uLeading0 := u.LeadingZeros()
@@ -772,7 +770,7 @@ func (u Uint) Div64(n uint64) Uint {
 	if n == 1 {
 		return u
 	}
-	if u.hi == 0 { // 64-bit division only
+	if u.hi == 0 {
 		u.lo /= n
 		return u
 	}
@@ -806,10 +804,10 @@ func (u Uint) DivMod(n Uint) (q, r Uint) {
 		if n.lo == 0 {
 			panic(divByZero)
 		}
-		if n.lo == 1 { // divide by 1
+		if n.lo == 1 {
 			return u, r
 		}
-		if u.hi == 0 { // 64-bit division only
+		if u.hi == 0 {
 			q.lo = u.lo / n.lo
 			r.lo = u.lo % n.lo
 			return q, r
@@ -828,8 +826,8 @@ func (u Uint) DivMod(n Uint) (q, r Uint) {
 		return q, r
 	}
 	if cmp := u.Cmp(n); cmp < 0 {
-		return q, u // nothing but remainder
-	} else if cmp == 0 { // division by same value
+		return q, u
+	} else if cmp == 0 {
 		q.lo = 1
 		return q, r
 	}
@@ -848,7 +846,7 @@ func (u Uint) DivMod64(n uint64) (q, r Uint) {
 	if n == 1 {
 		return u, r
 	}
-	if u.hi == 0 { // 64-bit division only
+	if u.hi == 0 {
 		q.lo = u.lo / n
 		r.lo = u.lo % n
 		return q, r
@@ -882,10 +880,10 @@ func (u Uint) Mod(n Uint) Uint {
 		if n.lo == 0 {
 			panic(divByZero)
 		}
-		if n.lo == 1 { // divide by 1
+		if n.lo == 1 {
 			return Uint{}
 		}
-		if u.hi == 0 { // 64-bit division only
+		if u.hi == 0 {
 			u.lo %= n.lo
 			return u
 		}
@@ -901,8 +899,8 @@ func (u Uint) Mod(n Uint) Uint {
 		return n.Dec().And(u)
 	}
 	if cmp := u.Cmp(n); cmp < 0 {
-		return u // nothing but remainder
-	} else if cmp == 0 { // division by same value
+		return u
+	} else if cmp == 0 {
 		return Uint{}
 	}
 	uLeading0 := u.LeadingZeros()
@@ -922,7 +920,7 @@ func (u Uint) Mod64(n uint64) Uint {
 	if n == 1 {
 		return Uint{}
 	}
-	if u.hi == 0 { // 64-bit division only
+	if u.hi == 0 {
 		u.lo %= n
 		return u
 	}
@@ -1170,12 +1168,12 @@ func (u *Uint) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// Float64 implements json.Number. It always returns an error, as Uint must never be emitted as a floating point value.
+// Float64 mirrors json.Number.Float64, but always returns an error, as Uint must never be emitted as a float.
 func (u Uint) Float64() (float64, error) {
 	return 0, errNoFloat64
 }
 
-// Int64 implements json.Number.
+// Int64 mirrors json.Number.Int64.
 func (u Uint) Int64() (int64, error) {
 	if u.IsInt() {
 		i128 := Int(u)

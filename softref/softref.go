@@ -112,9 +112,8 @@ func (p *Pool) finalizeSoftRef(ref *SoftRef) {
 }
 
 // releasePending calls Release on the pending resources, in order, until none remain, untracking each once its Release
-// returns. It runs on its own goroutine because the runtime runs every finalizer on a single goroutine, so a slow
-// Release there would delay all of them. The lock is not held across Release, since Release may be slow or re-enter the
-// pool.
+// returns. It runs on its own goroutine because all finalizers share one, which a slow Release would stall. The lock is
+// not held across Release, since Release may be slow or re-enter the pool.
 func (p *Pool) releasePending() {
 	p.lock.Lock()
 	for len(p.pending) != 0 {

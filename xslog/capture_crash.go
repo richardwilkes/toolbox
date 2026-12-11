@@ -19,20 +19,12 @@ import (
 	"github.com/richardwilkes/toolbox/v2/errs"
 )
 
-// CaptureCrashOutput arranges for the Go runtime's crash report -- the message and goroutine dump an unrecovered panic
-// or a fatal runtime error produces -- to be written to a file beside the log.
-//
-// That report otherwise only goes to standard error, which is discarded for an application launched from the Finder or
-// its equivalent, and the log receives nothing because the process dies before any of it reaches the logging handler.
-// The result is a crash report from a user that no one can act on. The runtime writes here in addition to standard
-// error rather than instead of it, so running from a terminal is unaffected.
-//
-// The file is appended to, so a crash is still recoverable if the application is relaunched before anyone collects it,
-// and it is only ever written when the process actually dies, so it stays absent or small in normal use. It is rotated
-// on the same terms as the log; see RotateCrashOutput for why that happens here rather than as it is written.
+// CaptureCrashOutput has the Go runtime write its crash report (the message and goroutine dump from an unrecovered
+// panic or fatal runtime error) to a "-crash" file beside the log as well as to standard error, which is discarded for
+// an application launched from the Finder or its equivalent. The file is appended to and, when this is called, rotated
+// on the same terms as the log; see RotateCrashOutput.
 func CaptureCrashOutput(cfg Rotator) {
 	cfg.Normalize()
-	// Both the file and its backups are named from this base, matching how the log's rotating writer derives its own.
 	base := strings.TrimSuffix(cfg.Path, LogFileExt) + "-crash"
 	path := base + LogFileExt
 	if err := os.MkdirAll(filepath.Dir(path), cfg.DirMode); err != nil {
@@ -56,23 +48,18 @@ func CaptureCrashOutput(cfg Rotator) {
 	}
 }
 
-// RotateCrashOutput retires the crash output file, and prunes its backups, once it has reached the size the log's
-// rotation is configured with, so that repeated crashes cannot grow it without bound.
-//
-// This runs when the file is opened rather than when it is written, because there is no opportunity to run Go code at
-// the point it is written: the runtime writes the crash report directly to the file descriptor while the process is
-// dying. Rotating here is enough, since a single run can only ever append one report -- the process does not survive
-// it -- so the file can only exceed the limit between runs, which is exactly when this is called.
-//
-// cfg is normalized first, so unset fields take their defaults; its Path is not used.
+// RotateCrashOutput moves the crash output file for base aside once it has reached cfg.MaxSize, keeping at most
+// cfg.MaxBackups backups. The runtime writes a crash report straight to the file descriptor as the process dies, so
+// rotation can only happen when the file is opened; as a run appends at most one report, that suffices. cfg is
+// normalized first; its Path is not used.
 func RotateCrashOutput(base string, cfg Rotator) {
 	cfg.Normalize()
 	fi, err := os.Stat(CrashOutputPathFor(base, 0))
 	if err != nil || fi.Size() < cfg.MaxSize {
 		return
 	}
-	// Remove the oldest retained backup along with any higher-numbered ones left behind by a previous run configured to
-	// retain more. Backups are always consecutive, so the first missing slot ends the sweep.
+	// Remove the oldest backup and any higher-numbered ones left by a previous run with a larger MaxBackups. Backups
+	// are consecutive, so the first missing slot ends the sweep.
 	for n := cfg.MaxBackups; ; n++ {
 		if err = os.Remove(CrashOutputPathFor(base, n)); err != nil {
 			if !os.IsNotExist(err) {
@@ -92,8 +79,8 @@ func RotateCrashOutput(base string, cfg Rotator) {
 	}
 }
 
-// CrashOutputPathFor returns the crash output file itself for n <= 0, or its n-th backup, using the same naming the
-// log's rotating writer uses for its own backups.
+// CrashOutputPathFor returns the path of the crash output file for base when n <= 0, or of its n-th backup otherwise,
+// named as the log's rotating writer names its own.
 func CrashOutputPathFor(base string, n int) string {
 	if n <= 0 {
 		return base + LogFileExt

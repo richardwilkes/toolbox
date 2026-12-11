@@ -27,9 +27,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// TestSafeFileOverRemovedFileGetsNewFileDACL verifies that a SafeFile committed after the file it was to replace was
-// removed, before Commit or during it, gets the DACL a new file gets in its directory, rather than the one that kept
-// its data private until then, leaving nothing else behind.
+// TestSafeFileOverRemovedFileGetsNewFileDACL verifies that a SafeFile whose target is removed before or during Commit
+// gets the DACL a new file in its directory gets, not privateDACL, and leaves nothing else behind.
 func TestSafeFileOverRemovedFileGetsNewFileDACL(t *testing.T) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
@@ -103,8 +102,8 @@ func TestCrossDeviceCopyIsPrivate(t *testing.T) {
 	c.Equal(privateDACL, daclOf(t, filepath.Join(dir, "copy.txt")), "the copy must give only its owner access")
 }
 
-// TestRemoveIfEmptyKeepsFileGivenStream verifies that removeIfEmpty, without failing, leaves in place as it is a
-// read-only file whose attributes it may not change, but which another process gives a stream once it is found empty.
+// TestRemoveIfEmptyKeepsFileGivenStream verifies that removeIfEmpty, without failing, leaves in place and read-only a
+// read-only file whose attributes it may not change, when another process gives it a stream after it is found empty.
 func TestRemoveIfEmptyKeepsFileGivenStream(t *testing.T) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
@@ -160,10 +159,9 @@ const testAttributes = windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SY
 // testEA is the extended attribute giveMetadata gives a file, as WSL gives one the Linux owner of a file it makes.
 const testEA = "$LXUID"
 
-// giveMetadata gives the file at path what a new file, inheriting its directory's ACEs, lacks: an alternate data
-// stream, the hidden, system, not-content-indexed and temporary attributes, compression, sparseness and testEA, as far
-// as its volume supports them, and a protected DACL, which doesn't grant DELETE, so that only its directory lets it be
-// renamed or removed. It reports true.
+// giveMetadata gives the file at path what a new file inheriting its directory's ACEs lacks: testStream, testAttributes
+// and testEA, as far as its volume supports them, and a protected DACL without DELETE, so that only its directory lets
+// it be renamed or removed. It reports true.
 func giveMetadata(t *testing.T, path string) bool {
 	t.Helper()
 	if err := os.WriteFile(path+testStream, []byte("[ZoneTransfer]\r\nZoneId=3\r\n"), 0o644); err != nil {
@@ -207,8 +205,8 @@ func giveMetadata(t *testing.T, path string) bool {
 
 // setTestEA gives the file h is open on, with FILE_WRITE_EA access, testEA.
 func setTestEA(h windows.Handle) error {
-	// FILE_FULL_EA_INFORMATION, in uint32s to align it: the offset of the next, none, then flags, the length of the name
-	// and of the value, the name and a NUL, and the value, a uid of 1000.
+	// FILE_FULL_EA_INFORMATION, in uint32s to align it: the offset of the next, none, then flags, the length of the
+	// name and of the value, the name and a NUL, and the value, a uid of 1000.
 	var ea [8]uint32
 	b := unsafe.Slice((*byte)(unsafe.Pointer(&ea[0])), 4*len(ea))
 	b[5], b[6] = byte(len(testEA)), 4
@@ -218,8 +216,8 @@ func setTestEA(h windows.Handle) error {
 }
 
 // giveLinkMetadata gives the symlink at path itself what a new one lacks: testStream, testEA, the hidden, system,
-// not-content-indexed and temporary attributes, the modification time modTime, and a protected DACL, which grants
-// everyone read access, all of which metadataOf reports, as it does of a symlink itself.
+// not-content-indexed and temporary attributes, the modification time modTime, and a protected DACL granting everyone
+// read access.
 func giveLinkMetadata(t *testing.T, path string, modTime time.Time) {
 	t.Helper()
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()

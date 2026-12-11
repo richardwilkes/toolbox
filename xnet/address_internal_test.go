@@ -21,8 +21,6 @@ import (
 	"github.com/richardwilkes/toolbox/v2/check"
 )
 
-// TestExternalIPAddressResponseLimit verifies that a site's response is accepted up to maxResponseBytes and rejected
-// beyond it.
 func TestExternalIPAddressResponseLimit(t *testing.T) {
 	c := check.New(t)
 	const addr = "203.0.113.7"

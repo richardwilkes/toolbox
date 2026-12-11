@@ -35,8 +35,7 @@ func (r *cryptoRand) Intn(n int) int {
 		return 0
 	}
 	un := uint64(n)
-	// Read only as many bits as are needed to represent [0, n) and reject any sample that lands at or above n. Working
-	// in unsigned space avoids signed overflow, and rejection sampling avoids the modulo bias of a bare v % n.
+	// Rejection sampling over the fewest bits that cover [0, n) avoids the modulo bias of v % n.
 	bitLen := bits.Len64(un - 1)
 	byteLen := (bitLen + 7) / 8
 	mask := (uint64(1) << uint(bitLen)) - 1

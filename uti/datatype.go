@@ -22,7 +22,7 @@ var (
 	byExtension = make(map[string][]*DataType)
 )
 
-// Some well-known Uniform Type Identifiers
+// Some well-known Uniform Type Identifiers.
 var (
 	Content = Register(&DataType{UTI: "public.content"})
 	Item    = Register(&DataType{UTI: "public.item"})

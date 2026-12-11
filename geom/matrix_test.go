@@ -43,7 +43,6 @@ func TestMatrixTranslate(t *testing.T) {
 	c.Equal(float32(1), translated.ScaleY)
 	c.Equal(float32(20), translated.TransY)
 
-	// Original matrix should be unchanged
 	c.Equal(float32(0), m.TransX)
 	c.Equal(float32(0), m.TransY)
 
@@ -65,7 +64,6 @@ func TestMatrixScale(t *testing.T) {
 	c.Equal(float32(3), scaled.ScaleY)
 	c.Equal(float32(60), scaled.TransY)
 
-	// Original matrix should be unchanged
 	c.Equal(float32(1), m.ScaleX)
 	c.Equal(float32(1), m.ScaleY)
 	c.Equal(float32(10), m.TransX)
@@ -78,14 +76,13 @@ func TestMatrixRotate(t *testing.T) {
 	m := geom.NewIdentityMatrix()
 	rotated := m.Rotate(90)
 
-	c.True(xmath.Abs(rotated.ScaleX) < 0.0001)  // Should be ~0
-	c.True(xmath.Abs(rotated.SkewX+1) < 0.0001) // Should be ~-1
+	c.True(xmath.Abs(rotated.ScaleX) < 0.0001)
+	c.True(xmath.Abs(rotated.SkewX+1) < 0.0001)
 	c.Equal(float32(0), rotated.TransX)
-	c.True(xmath.Abs(rotated.SkewY-1) < 0.0001) // Should be ~1
-	c.True(xmath.Abs(rotated.ScaleY) < 0.0001)  // Should be ~0
+	c.True(xmath.Abs(rotated.SkewY-1) < 0.0001)
+	c.True(xmath.Abs(rotated.ScaleY) < 0.0001)
 	c.Equal(float32(0), rotated.TransY)
 
-	// Original matrix should be unchanged
 	c.Equal(float32(1), m.ScaleX)
 	c.Equal(float32(1), m.ScaleY)
 
@@ -147,8 +144,8 @@ func TestMatrixTransformPoint(t *testing.T) {
 	p2 := geom.NewPoint(1.0, 0.0)
 	result4 := rotation.TransformPoint(p2)
 
-	c.True(xmath.Abs(result4.X) < 0.0001)     // Should be ~0
-	c.True(xmath.Abs(result4.Y-1.0) < 0.0001) // Should be ~1
+	c.True(xmath.Abs(result4.X) < 0.0001)
+	c.True(xmath.Abs(result4.Y-1.0) < 0.0001)
 
 	combined := geom.NewTranslationMatrix(5, 5).Scale(2, 2)
 	p3 := geom.NewPoint(3.0, 4.0)

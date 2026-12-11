@@ -21,9 +21,8 @@ import (
 	"github.com/richardwilkes/toolbox/v2/ximage/icns"
 )
 
-// TestEncodeNRGBASubImageMatchesStandalone ensures the ARGB encoding path reads pixels via the image's bounds rather
-// than the raw Pix slice, so a sub-image (wider stride, non-zero Pix offset) encodes identically to a standalone image
-// with the same pixels.
+// TestEncodeNRGBASubImageMatchesStandalone ensures the ARGB encoding of a sub-image, whose Stride exceeds its row width
+// and whose bounds do not start at (0, 0), matches that of a standalone image with the same pixels.
 func TestEncodeNRGBASubImageMatchesStandalone(t *testing.T) {
 	c := check.New(t)
 	for _, size := range []int{16, 32} { // 16 -> ic04, 32 -> ic05, both exercise createARGBData
@@ -44,13 +43,13 @@ func TestEncodeNRGBASubImageMatchesStandalone(t *testing.T) {
 		standalone := image.NewNRGBA(image.Rect(0, 0, size, size))
 		fill(standalone)
 
-		// The same pixels as a sub-image of a larger image, giving a non-tight stride and a non-zero Pix offset.
+		// The same pixels as a sub-image of a larger image, giving a wider stride and a non-zero origin.
 		parent := image.NewNRGBA(image.Rect(0, 0, size*3, size*3))
 		sub, ok := parent.SubImage(image.Rect(size, size, size*2, size*2)).(*image.NRGBA)
 		c.True(ok)
 		fill(sub)
 
-		// Guard the test itself: the sub-image must actually have a non-tight layout.
+		// Guard the test: the sub-image's stride must exceed its row width.
 		c.NotEqual(sub.Bounds().Dx()*4, sub.Stride)
 
 		var standaloneBuf, subBuf bytes.Buffer

@@ -21,7 +21,6 @@ import (
 func TestLineIntersection(t *testing.T) {
 	c := check.New(t)
 
-	// Test intersecting lines
 	l1 := geom.NewLine(geom.NewPoint(0, 0), geom.NewPoint(10, 10))
 	l2 := geom.NewLine(geom.NewPoint(0, 10), geom.NewPoint(10, 0))
 	intersection := l1.Intersection(l2)
@@ -29,7 +28,6 @@ func TestLineIntersection(t *testing.T) {
 	c.Equal(float32(5), intersection[0].X)
 	c.Equal(float32(5), intersection[0].Y)
 
-	// Test parallel lines (no intersection)
 	l3 := geom.NewLine(geom.NewPoint(0, 0), geom.NewPoint(10, 0))
 	l4 := geom.NewLine(geom.NewPoint(0, 5), geom.NewPoint(10, 5))
 	c.Equal(0, len(l3.Intersection(l4)))
@@ -48,7 +46,7 @@ func TestLineIntersection(t *testing.T) {
 	c.Equal(float32(5), pointLineIntersection[0].X)
 	c.Equal(float32(5), pointLineIntersection[0].Y)
 
-	// Test lines that don't intersect within their segments
+	// Test offset parallel diagonal lines
 	l7 := geom.NewLine(geom.NewPoint(0, 0), geom.NewPoint(1, 1))
 	l8 := geom.NewLine(geom.NewPoint(2, 0), geom.NewPoint(3, 1))
 	c.Equal(0, len(l7.Intersection(l8)))
@@ -58,8 +56,7 @@ func TestLineIntersection(t *testing.T) {
 	overlapping := l3.Intersection(l9)
 	c.Equal(2, len(overlapping))
 
-	// The overlapping segment should be from (5,0) to (10,0)
-	// Order might vary, so check both points are present
+	// The overlap runs from (5,0) to (10,0), in either order.
 	foundStart := false
 	foundEnd := false
 	for _, pt := range overlapping {
@@ -105,7 +102,7 @@ func TestLineIntersectionParallel(t *testing.T) {
 		{"diagonal offset", nil, newLine(0, 0, 4, 4), newLine(1, 0, 5, 4)},
 		{"diagonal offset, reversed", nil, newLine(1, 0, 5, 4), newLine(0, 0, 4, 4)},
 		// (t,t) lies exactly on y=x, but the cross products of the collinearity tests are inexact in float32, where
-		// arm64's fused multiply-subtract turned their zero into rounding noise.
+		// arm64's fused multiply-subtract turns their zero into rounding noise.
 		{
 			"diagonal non-integer overlap",
 			[]geom.Point{geom.NewPoint(5.848, 5.848), geom.NewPoint(20, 20)},
@@ -154,9 +151,7 @@ func TestLineIntersectionParallel(t *testing.T) {
 func TestLineBoundsAtLargeCoordinates(t *testing.T) {
 	c := check.New(t)
 
-	// The padding must survive float32 rounding at every magnitude. A fixed pad falls below half a ULP at 2048 and
-	// up, which used to leave an axis-aligned line with a degenerate zero-thickness bounds that intersects nothing,
-	// not even itself.
+	// The padding must survive float32 rounding at every magnitude; a fixed pad rounds away at 2048 and up.
 	vertical := geom.NewLine(geom.NewPoint(12000, 0), geom.NewPoint(12000, 3000))
 	bounds := vertical.Bounds()
 	c.True(bounds.X < 12000, "%v", bounds)
@@ -174,8 +169,7 @@ func TestLineBoundsAtLargeCoordinates(t *testing.T) {
 	bounds = small.Bounds()
 	c.True(bounds.Y < 2 && bounds.Bottom() > 2, "%v", bounds)
 
-	// An edge the padding takes past the float32 range is held at -MaxFloat32. It used to reach -Inf, which left the
-	// opposite edge NaN, so that the bounds met nothing, not even themselves.
+	// An edge the padding takes past -MaxFloat32 is held there, since -Inf would make the opposite edge NaN.
 	across := geom.NewLine(geom.NewPoint(-math.MaxFloat32, 0), geom.NewPoint(0, 0))
 	bounds = across.Bounds()
 	c.Equal(float32(-math.MaxFloat32), bounds.X)
@@ -230,12 +224,11 @@ func TestPointSegmentDistance(t *testing.T) {
 		c.True(math.Abs(float64(d-tc.distance)) <= tc.tolerance, "%s: distance %v", tc.name, d)
 	}
 
-	// Verify consistency with PointSegmentDistance
+	// DistanceToPoint is the square root of DistanceToPointSquared.
 	l3 := geom.NewLine(geom.NewPoint(1, 2), geom.NewPoint(5, 6))
 	p5 := geom.NewPoint(3, 1)
 	distance := l3.DistanceToPoint(p5)
 	distanceSquared := l3.DistanceToPointSquared(p5)
-	// distance^2 should equal distanceSquared (within floating point tolerance)
 	calculatedSquared := distance * distance
 	c.True(calculatedSquared > distanceSquared-0.001 && calculatedSquared < distanceSquared+0.001)
 }

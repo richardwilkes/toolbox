@@ -44,12 +44,11 @@ func isCrossDevice(err error) bool {
 	return errors.Is(err, windows.ERROR_NOT_SAME_DEVICE)
 }
 
-// absPath returns path made absolute, cleaning it as Windows does before following any symlink in it, in the \\?\ form,
-// so that a name looked up on its own keeps what Win32 removes only from the last name of a path, such as a trailing
-// space. A path already in the \\?\ or \??\ form, which Win32 passes on unchanged, isn't cleaned, but fails if it has
-// an empty element other than a trailing one, a "." or ".." element, or a "/", none of which Windows can look up. It
-// returns "" for the working directory, as Windows looks up even a relative path by its absolute path, as walkPath
-// does.
+// absPath returns path made absolute and cleaned, as Windows cleans it before following any symlink in it, in the \\?\
+// form, so that a name looked up on its own keeps what Win32 strips only from a path's last name, such as a trailing
+// space. A path already in the \\?\ or \??\ form isn't cleaned, but fails if it has a non-trailing empty element, a "."
+// or ".." element, or a "/", none of which Windows can look up. wd is always "", as Windows looks up even a relative
+// path by its absolute path.
 func absPath(path string) (abs, wd string, err error) {
 	if strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\??\`) {
 		elems := strings.Split(path[4:], `\`)
@@ -66,15 +65,14 @@ func absPath(path string) (abs, wd string, err error) {
 	return verbatimPath(abs), "", nil
 }
 
-// readSymlink returns the target of the symlink at path in a form that symlink passes to CreateSymbolicLink for the new
-// symlink to lead where this one does, rather than normalized, as by os.Readlink and os.Symlink, into one that may lead
-// elsewhere. A relative target is returned as stored, which CreateSymbolicLink stores unchanged, failing if it would
-// take it as absolute instead, as it does one with a ":" second, as after a drive letter, or starting with two
-// separators. An absolute target, an NT path, fails if it doesn't start with "\". One in \??\ is returned as a drive or
+// readSymlink returns the target of the symlink at path in the form that symlink passes to CreateSymbolicLink to make a
+// new symlink lead where this one does, unlike os.Readlink and os.Symlink, which normalize it into one that may lead
+// elsewhere. A relative target, which CreateSymbolicLink stores unchanged, is returned as stored, failing if
+// CreateSymbolicLink would take it as absolute: one with a ":" second, as after a drive letter, or starting with two
+// separators. An absolute target, an NT path, fails unless it starts with "\". One in \??\ is returned as a drive or
 // UNC path, such as C:\x for \??\C:\x, if CreateSymbolicLink converts that back to the same NT path, keeping it as the
 // print name, as for a symlink os.Symlink creates, or else in the \\?\ form, which it stores as \??\ followed by the
-// rest unchanged. Any other is returned after \\?\GLOBALROOT, which CreateSymbolicLink stores as \??\GLOBALROOT
-// followed by the target, leading to the same place.
+// rest unchanged. Any other is returned after \\?\GLOBALROOT, which it stores as \??\GLOBALROOT followed by the target.
 func readSymlink(path string) (string, error) {
 	name, tag, relative, err := readSubstituteName(path)
 	if err != nil {
@@ -126,9 +124,9 @@ func ntPathName(path string) (string, error) {
 	return nt.String(), nil
 }
 
-// symlink creates a symlink at newname to target, which, unlike os.Symlink, it passes to CreateSymbolicLink as given,
-// and creates as a directory symlink if like, from Lstat, describes one, rather than if target leads to a directory
-// now, as Windows won't open a file symlink to a directory, or a directory symlink to a file, as what it leads to.
+// symlink creates a symlink at newname to target, which, unlike os.Symlink, it passes to CreateSymbolicLink as given.
+// It creates a directory symlink if like, from Lstat, has the directory attribute, rather than if target is a directory
+// now, as Windows won't follow a file symlink to a directory, or a directory symlink to a file.
 func symlink(target, newname string, like fs.FileInfo) (err error) {
 	defer func() {
 		if err != nil {
@@ -155,8 +153,8 @@ func symlink(target, newname string, like fs.FileInfo) (err error) {
 	return err
 }
 
-// dirHandle is a directory, in which files are made, renamed and removed by their paths, the directory's joined to
-// their names, as os gives Windows a path of any length in a form it takes.
+// dirHandle is a directory in which files are made, renamed and removed by its path joined to their names, as os passes
+// Windows a path of any length in a form it takes.
 type dirHandle struct {
 	path string
 }
@@ -186,8 +184,8 @@ func (d dirHandle) Stat(name string) (fs.FileInfo, error) {
 	return os.Stat(joinPath(d.path, name))
 }
 
-// Remove is os.Remove for name in the directory, except that it removes a stream of a file as removeStream does,
-// leaving the file read-only if it is, rather than as os.Remove does, clearing that to remove the stream.
+// Remove is os.Remove for name in the directory, except that it removes an alternate data stream with removeStream, so
+// that a read-only file stays read-only.
 func (d dirHandle) Remove(name string) error {
 	path := joinPath(d.path, name)
 	if file, stream, found := cutStream(path); found && !strings.EqualFold(stream, ":$DATA") {
@@ -207,9 +205,9 @@ func (d dirHandle) symlink(target, name string, like fs.FileInfo) error {
 }
 
 // keepLinkMetadata gives the symlink name in the directory, a copy of the symlink src, which fi, from os.Lstat,
-// describes, what copyStreamsAndAttributes gives it of src, then src's modification time, which giving it a stream
-// changes, leaving its owner and DACL for renameCopy to give it, as they may not let its time be set, nor it be renamed
-// or removed by name.
+// describes, what copyStreamsAndAttributes copies from src, then src's modification time, as adding a stream changes
+// it. Its owner and DACL are left for renameCopy, as they may keep its time from being set, or it from being renamed or
+// removed by name.
 func (d dirHandle) keepLinkMetadata(name, src string, fi fs.FileInfo) error {
 	from, err := openAsGranted(src, windows.FILE_READ_ATTRIBUTES, windows.FILE_READ_EA,
 		windows.FILE_FLAG_OPEN_REPARSE_POINT)
@@ -249,13 +247,13 @@ var duplicateEncryptionInfoFile = windows.NewLazySystemDLL("advapi32.dll").NewPr
 // decryptFile is DecryptFileW, which decrypts a file no one has open.
 var decryptFile = windows.NewLazySystemDLL("advapi32.dll").NewProc("DecryptFileW")
 
-// createTemp creates temp in the directory, to replace, or be a copy of, the file at the path like, which likeInfo,
-// from Lstat, describes, or is nil if like doesn't exist, as OpenFile does with O_RDWR|O_CREATE|O_EXCL and perm, but
-// without sharing it for reading or writing. Unless temp is a stream of a file, sharing that file's DACL, encryption,
-// compression and sparseness, then if like exists, temp is encrypted, for whoever can decrypt like, or compressed, and
-// sparse, as like is, unless its volume can't compress it or make it sparse, and unencrypted if like is, even where its
-// directory encrypts new files, and given a DACL that gives only its owner access, which it reports, so that nothing
-// written to it is readable by others, or on disk unencrypted, before Commit or renameCopy gives it another.
+// createTemp creates temp in the directory as OpenFile does with O_RDWR|O_CREATE|O_EXCL and perm, but shared with no
+// one for reading or writing, to replace or be a copy of the file at like, which likeInfo, from Lstat, describes, or is
+// nil if like doesn't exist. If like exists and temp isn't a stream of a file, which shares that file's DACL,
+// encryption, compression and sparseness, temp is encrypted, for whoever can decrypt like, or compressed, and sparse,
+// as like is, as far as its volume can, left unencrypted if like is, even where its directory encrypts new files, and
+// given privateDACL, reporting whether its volume keeps it, so that nothing written to it is readable by others, or on
+// disk unencrypted, before Commit or renameCopy gives it another DACL.
 func (d dirHandle) createTemp(temp, like string, perm fs.FileMode, likeInfo fs.FileInfo) (_ *os.File, private bool,
 	err error,
 ) {
@@ -324,9 +322,8 @@ func (d dirHandle) createTemp(temp, like string, perm fs.FileMode, likeInfo fs.F
 	return f, private, nil
 }
 
-// compressLike compresses the file h is open on, with read and write access, or decompresses it, as attrs, the
-// attributes of another file, show that file to be, and makes it sparse if that file is, unless its volume can't, and
-// returns the flags of its volume.
+// compressLike compresses or decompresses the file h is open on, with read and write access, to match attrs, another
+// file's attributes, and makes it sparse if those are, as far as its volume can, returning its volume's flags.
 func compressLike(h windows.Handle, attrs uint32) (flags uint32, err error) {
 	if err = windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, nil, 0); err != nil {
 		return 0, err
@@ -369,9 +366,9 @@ func duplicateEncryption(from, to string, attrs uint32, sa *windows.SecurityAttr
 }
 
 // decryptCreated returns h, open with GENERIC_READ and GENERIC_WRITE access and no sharing on the file just created at
-// p with privateDACL, unless its directory encrypted it, as one that encrypts new files does, for the process's user
-// alone, in which case it closes h, decrypts the file, as only one no one has open can be, and opens it again as h was,
-// checked by checkPrivate.
+// p with privateDACL. If the file's directory encrypted it, as one that encrypts new files does, it instead closes h,
+// decrypts the file, which only a file no one has open can be, and returns it opened again as h was, checked by
+// checkPrivate.
 func decryptCreated(h windows.Handle, p *uint16) (windows.Handle, error) {
 	var d windows.ByHandleFileInformation
 	err := windows.GetFileInformationByHandle(h, &d)
@@ -395,11 +392,11 @@ func decryptCreated(h windows.Handle, p *uint16) (windows.Handle, error) {
 	return checkPrivate(h)
 }
 
-// checkPrivate returns h, open on a file the process created with privateDACL, then closed and opened again by name,
-// unless its volume keeps ACLs and the DACL of the file h is open on differs in its ACEs from privateDACL, as another
-// user able to remove files from its directory may have put one of their own in its place meanwhile, in which case it
-// closes h and fails. A file with only privateDACL's ACEs gives access to no one without its owner among their SIDs,
-// which the process, having opened it, has. A volume without ACLs, whose files any user can open, has no DACL to check.
+// checkPrivate returns h, open on a file the process created with privateDACL, then closed and opened again by name. If
+// the file's volume keeps ACLs and its DACL's ACEs differ from privateDACL's, as another user able to remove files from
+// its directory may have put one of their own in its place meanwhile, it closes h and fails. A file with only
+// privateDACL's ACEs grants access only to its owner, whose SID the process, having opened it, has. A volume without
+// ACLs has no DACL to check.
 func checkPrivate(h windows.Handle) (windows.Handle, error) {
 	var flags uint32
 	err := windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, nil, 0)
@@ -454,8 +451,8 @@ func hasACEs(h windows.Handle, sddl string) (bool, error) {
 	return true, nil
 }
 
-// setCompressed compresses the file h is open on, with read and write access, or decompresses it, unless it is already
-// as asked, as a new file is as its directory is, or is encrypted, which excludes compression.
+// setCompressed compresses or decompresses the file h is open on, with read and write access, unless it already is as
+// asked, as a new file may be from its directory, or is encrypted, which excludes compression.
 func setCompressed(h windows.Handle, compressed bool) error {
 	var d windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &d); err != nil {
@@ -474,8 +471,8 @@ func setCompressed(h windows.Handle, compressed bool) error {
 		uint32(unsafe.Sizeof(format)), nil, 0, &n, nil)
 }
 
-// newFileSecurity returns the owner and DACL that a new file in the directory dir, a path ending in a separator, or a
-// drive or "" for a working directory, gets, from one it creates there and removes again.
+// newFileSecurity returns the owner and DACL a new file in dir gets, from one it creates there and removes again. dir
+// is a path ending in a separator, or a drive or "" for a working directory.
 func newFileSecurity(dir string) (*windows.SECURITY_DESCRIPTOR, error) {
 	path := dir + "safe" + rand.Text()
 	p, err := windows.UTF16PtrFromString(fixLongPath(path))
@@ -505,9 +502,9 @@ func openTarget(filename string) (dirHandle, string, error) {
 	return dirHandle{}, target, err
 }
 
-// cutStream cuts path, absolute and in the \\?\ form, at the first ":" in its last name, into the file and what picks a
-// stream of it, such as "s", "s:$DATA", or ":$DATA" for its default stream, the file itself, or returns false if there
-// is no ":" there.
+// cutStream cuts path, absolute and in the \\?\ form, at the first ":" in its last name into the file and what picks a
+// stream of it, such as "s", "s:$DATA", or ":$DATA" for its default stream, the file itself, reporting false if there
+// is none.
 func cutStream(path string) (file, stream string, found bool) {
 	i := max(strings.LastIndexByte(path, '\\'), len(volumeName(path)))
 	j := strings.IndexByte(path[i:], ':')
@@ -517,10 +514,10 @@ func cutStream(path string) (file, stream string, found bool) {
 	return path[:i+j], path[i+j+1:], true
 }
 
-// rename is replaceFile, except that if to names an alternate data stream of a file, which a file can't be renamed
-// onto, from must name another stream of the same file, which it renames to the one to names, ignoring private, as
-// such a stream has its file's DACL. Windows can't rename a stream onto one that exists, so any stream to names is
-// renamed aside first, then removed once from has taken its place, or renamed back if from can't.
+// rename is replaceFile, except that if to names an alternate data stream, which a file can't be renamed onto, from
+// must name another stream of the same file, which is renamed to to's, ignoring private, as a stream has its file's
+// DACL. As Windows can't rename a stream onto an existing one, to's stream is first renamed aside, then removed once
+// from has taken its place, or renamed back if from can't.
 func rename(from, to string, private bool) error {
 	file, stream, found := cutStream(to)
 	if !found || strings.EqualFold(stream, ":$DATA") {
@@ -544,8 +541,8 @@ func rename(from, to string, private bool) error {
 	return nil
 }
 
-// removeStream removes the alternate data stream of file named stream, leaving file read-only if it is, as os.Remove
-// doesn't, clearing that to remove the stream of a read-only file.
+// removeStream removes file's alternate data stream named stream, leaving file read-only if it is, unlike os.Remove,
+// which clears that attribute to remove a stream of a read-only file.
 func removeStream(file, stream string) error {
 	p, err := windows.UTF16PtrFromString(fixLongPath(file))
 	if err != nil {
@@ -607,9 +604,9 @@ func renameStream(path, stream string) (err error) {
 
 // removeIfEmpty removes the file at path, even if it is read-only, if it is empty: not a directory or link, with no
 // data in its default stream and no other stream. It is checked through a handle that keeps anyone else from writing to
-// its default stream, and checked again once marked for deletion through it, which keeps anyone else from opening it,
-// so nothing can be put in it between the check and its removal. A file that isn't empty, or that someone else has open
-// for writing or without sharing deletion, is left in place, which isn't an error.
+// its default stream, and again once marked for deletion through it, which keeps anyone else from opening it, so
+// nothing can be put in it between the check and its removal. A file that isn't empty, or that someone else has open
+// for writing or without sharing deletion, is left in place without error.
 func removeIfEmpty(path string) (err error) {
 	defer func() {
 		if err != nil {
@@ -620,8 +617,7 @@ func removeIfEmpty(path string) (err error) {
 	if err != nil {
 		return err
 	}
-	// FILE_WRITE_ATTRIBUTES lets removeByHandle remove a read-only file where setDispositionInfoEx fails, so it is
-	// asked for too, as far as it is granted.
+	// FILE_WRITE_ATTRIBUTES, if granted, lets removeByHandle remove a read-only file where setDispositionInfoEx fails.
 	const access = windows.DELETE | windows.FILE_READ_ATTRIBUTES | windows.SYNCHRONIZE
 	var h windows.Handle
 	for _, extra := range [...]uint32{windows.FILE_WRITE_ATTRIBUTES, 0} {
@@ -639,7 +635,7 @@ func removeIfEmpty(path string) (err error) {
 	}
 	defer windows.CloseHandle(h) //nolint:errcheck // which deletes a marked file, but can't report failing to
 	// Checked before it is marked, so that no one is kept from opening a file that isn't empty, and again after, as
-	// until then, a stream can still be added to it by someone sharing deletion.
+	// until then someone sharing deletion can still add a stream to it.
 	empty, err := isEmptyFile(h)
 	if err != nil || !empty {
 		return err
@@ -715,9 +711,8 @@ const keptAttributes = windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SY
 	windows.FILE_ATTRIBUTE_NOT_CONTENT_INDEXED | windows.FILE_ATTRIBUTE_TEMPORARY
 
 // keepMetadata gives the temporary file what storeLike and copyStreamsAndAttributes give it of the file it is to
-// replace, if that exists and isn't a stream of a file, which is replaced within the file, and keeps what describes
-// that file, or stream, in found, for keepMode, which gives the temporary file its mode. Of the rest of what describes
-// it, replaceFile, renaming the temporary file onto it, gives it its DACL and owner.
+// replace, if that exists and isn't a stream, which is replaced within its file, and keeps that file's or stream's
+// fs.FileInfo in found for keepMode. replaceFile gives the temporary file the file's DACL and owner as it renames it.
 func (f *SafeFile) keepMetadata() error {
 	target := joinPath(f.dir.path, f.target)
 	if _, _, isStream := cutStream(target); isStream {
@@ -751,9 +746,9 @@ func (f *SafeFile) keepMetadata() error {
 }
 
 // storeLike gives the temporary file the compression and sparseness createTemp gives one for the file at target, which
-// fi describes, as that may have been created or replaced since the temporary file was, and if either file is
-// encrypted, replaces the temporary file with a copy of it that createTemp creates, encrypted as that file now is, if
-// at all, for whoever can decrypt it now.
+// fi describes, as that may have been created or replaced since the temporary file was. If either file is encrypted, it
+// instead replaces the temporary file with a copy createTemp creates, encrypted as target now is, if at all, for
+// whoever can decrypt it.
 func (f *SafeFile) storeLike(target string, fi fs.FileInfo) (err error) {
 	var attrs uint32
 	if data, ok := fi.Sys().(*syscall.Win32FileAttributeData); ok {
@@ -801,8 +796,7 @@ func (f *SafeFile) storeLike(target string, fi fs.FileInfo) (err error) {
 	return nil
 }
 
-// findTarget is keepMetadata, for a file to replace created since keepMetadata found none, which the temporary file is
-// then given what keepMetadata gives of it, as well as its mode.
+// findTarget is keepMetadata, for keepMode, should the file to replace have been created since keepMetadata found none.
 func (f *SafeFile) findTarget() error {
 	return errs.Wrap(f.keepMetadata())
 }
@@ -825,15 +819,15 @@ func openAsGranted(path string, access, extra, flags uint32) (windows.Handle, er
 	return h, err
 }
 
-// copyMetadata gives the file to what copyStreamsAndAttributes gives it of the file from, leaving its DACL and owner
-// for renameCopy to give it, as they may not let the copy's times be set, nor the copy be renamed or removed by name.
+// copyMetadata gives the file to what copyStreamsAndAttributes copies from the file from. Its DACL and owner are left
+// for renameCopy, as they may keep its times from being set, or it from being renamed or removed by name.
 func copyMetadata(from, to *os.File) error {
 	return copyStreamsAndAttributes(windows.Handle(from.Fd()), from.Name(), to)
 }
 
 // copyStreamsAndAttributes gives the file to the alternate data streams and extended attributes of the file h is open
-// on, at path, each unless the volume of either has none, and the attributes of it in keptAttributes. Either file may
-// be a symlink, open as itself, whose own are copied.
+// on, at path, each unless either's volume lacks them, and its attributes in keptAttributes. Either file may be a
+// symlink, open as itself, whose own are copied.
 func copyStreamsAndAttributes(h windows.Handle, path string, to *os.File) error {
 	temp := to.Name()
 	var flags, toFlags uint32
@@ -898,7 +892,7 @@ func copyEAs(h windows.Handle, path string, to *os.File) error {
 	if size == 0 {
 		return nil
 	}
-	// The entries, in uint32s to align them, as many as it takes to hold them all, should more be added meanwhile.
+	// The entries, in uint32s to align them, grown as needed should more be added meanwhile.
 	buf := make([]uint32, (size+3)/4)
 	for {
 		err := windows.NtQueryEaFile(h, &iosb, (*byte)(unsafe.Pointer(&buf[0])), uint32(4*len(buf)), false, nil, 0,
@@ -931,7 +925,7 @@ func ntErrno(err error) error {
 
 // copyStreams copies the alternate data streams of the file h is open on, at target, to the file temp.
 func copyStreams(h windows.Handle, target, temp string) error {
-	// FILE_STREAM_INFO entries, which hold 64-bit sizes, in uint64s to align them, as many as it takes to hold them all.
+	// FILE_STREAM_INFO entries, which hold 64-bit sizes, in uint64s to align them, grown as needed.
 	buf := make([]uint64, 64)
 	for {
 		err := windows.GetFileInformationByHandleEx(h, windows.FileStreamInfo, (*byte)(unsafe.Pointer(&buf[0])),
@@ -950,8 +944,8 @@ func copyStreams(h windows.Handle, target, temp string) error {
 	b := unsafe.Slice((*byte)(unsafe.Pointer(&buf[0])), 8*len(buf))
 	le := binary.LittleEndian
 	for i := 0; ; {
-		// After the offset of the next entry and the length of the name come the stream's sizes, then its name, such
-		// as ":s:$DATA", or "::$DATA" for the file's default stream.
+		// After the offset of the next entry and the length of the name come the stream's sizes, then its name, such as
+		// ":s:$DATA", or "::$DATA" for the file's default stream.
 		size := int(le.Uint32(b[i+4:]))
 		name := windows.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(&b[i+24])), size/2))
 		if name != "::$DATA" && len(name) > len(":$DATA") &&
@@ -1025,10 +1019,9 @@ func openStream(h windows.Handle, name string) (windows.Handle, error) {
 	return s, nil
 }
 
-// replaceFile is os.Rename, except that if to is a file on a volume with ACLs, from is first given its DACL as it is,
-// inherited ACEs and all, and its owner, unless Windows doesn't let from be given that owner, or if to doesn't exist
-// and private, as from has a DACL giving only its owner access, the owner and DACL a new file there gets, either as
-// renameWithSecurity gives them.
+// replaceFile is os.Rename, except that from is first given, as renameWithSecurity gives them, the DACL and owner of
+// to, if it is a file on a volume with ACLs, or if to doesn't exist and private, as from has privateDACL, those a new
+// file there gets.
 func replaceFile(from, to string, private bool) error {
 	sd, err := securityOf(to)
 	switch {
@@ -1073,17 +1066,17 @@ func securityOf(path string) (*windows.SECURITY_DESCRIPTOR, error) {
 	return sd, nil
 }
 
-// renameWithSecurity renames from to to, replacing any file there, giving from first, if its volume has ACLs, the DACL
-// in sd as it is, and the owner in sd, unless Windows doesn't let from be given that owner. As that DACL may not let
-// from be renamed or removed, from is renamed through a handle opened before it is given the DACL, and removed through
-// it if giving it the DACL or renaming it fails.
+// renameWithSecurity renames from to to, replacing any file there, first giving from, if its volume has ACLs, the DACL
+// in sd as it is, inherited ACEs and all, and the owner in sd, unless Windows doesn't let from be given that owner. As
+// that DACL may not let from be renamed or removed, it is renamed through a handle opened beforehand, and removed
+// through it on failure.
 func renameWithSecurity(from, to string, sd *windows.SECURITY_DESCRIPTOR) (err error) {
 	p, err := windows.UTF16PtrFromString(fixLongPath(from))
 	if err != nil {
 		return &fs.PathError{Op: openOp, Path: from, Err: err}
 	}
-	// WRITE_OWNER lets from be given the owner, and attrAccess lets removeByHandle remove it even if it is read-only, so
-	// they are asked for too, as far as they are granted.
+	// WRITE_OWNER, to give from the owner, and attrAccess, for removeByHandle to remove it even if it is read-only, are
+	// asked for as far as they are granted.
 	const access = windows.DELETE | windows.WRITE_DAC
 	const attrAccess = windows.FILE_READ_ATTRIBUTES | windows.FILE_WRITE_ATTRIBUTES
 	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE)
@@ -1120,9 +1113,9 @@ func renameWithSecurity(from, to string, sd *windows.SECURITY_DESCRIPTOR) (err e
 	return nil
 }
 
-// renameCopy renames tmp onto name in the directory, giving tmp first, as renameWithSecurity does, the DACL and owner
-// of the file or symlink like, which tmp is a copy of, or if like's volume has no ACLs but tmp's has, those a new file
-// in the directory gets, in place of the DACL tmp has, which for a file createTemp made gives only its owner access.
+// renameCopy renames tmp onto name in the directory, first giving tmp, as renameWithSecurity does, the DACL and owner
+// of like, the file or symlink it is a copy of, or if like's volume has no ACLs but tmp's has, those a new file in the
+// directory gets, replacing tmp's DACL, which for a file createTemp made is privateDACL.
 func (d dirHandle) renameCopy(tmp, name, like string) error {
 	from := joinPath(d.path, tmp)
 	sd, err := securityOf(like)
@@ -1189,9 +1182,9 @@ func renameByHandle(h windows.Handle, path string) error {
 }
 
 // removeByHandle marks the file h is open on, with DELETE access, to be deleted once all its handles are closed, even
-// if it is read-only, which, where setDispositionInfoEx fails, needs h to have FILE_READ_ATTRIBUTES and
-// FILE_WRITE_ATTRIBUTES access too, to clear that attribute first. If it does, it returns the attributes the file had,
-// to restore should the file be unmarked, or else 0.
+// if it is read-only. Where setDispositionInfoEx fails, that needs h to also have FILE_READ_ATTRIBUTES and
+// FILE_WRITE_ATTRIBUTES access to clear the attribute first, in which case it returns the attributes the file had, to
+// restore should it be unmarked, or else 0.
 func removeByHandle(h windows.Handle) (attrs uint32, err error) {
 	const flags = windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE
 	if setDispositionInfoEx(h, flags) == nil {
@@ -1215,7 +1208,7 @@ func removeByHandle(h windows.Handle) (attrs uint32, err error) {
 
 // setAttributes gives the file h is open on, with FILE_WRITE_ATTRIBUTES access, the attributes attrs.
 func setAttributes(h windows.Handle, attrs uint32) error {
-	// FILE_BASIC_INFO, whose times, left 0, are left as they are, as are its attributes if 0.
+	// FILE_BASIC_INFO, whose times, left 0, are left as they are, as are 0 attributes, hence FILE_ATTRIBUTE_NORMAL.
 	var info struct {
 		times      [4]int64
 		attributes uint32
@@ -1230,7 +1223,7 @@ func setAttributes(h windows.Handle, attrs uint32) error {
 }
 
 // setDispositionInfoEx gives the file h is open on FILE_DISPOSITION_INFO_EX, its flags, which Windows before 10 1809
-// doesn't take, nor do some file systems. It is a variable so that tests can have it fail as they do.
+// and some file systems don't take. It is a variable so that tests can have it fail as they do.
 var setDispositionInfoEx = func(h windows.Handle, flags uint32) error {
 	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flags)),
 		uint32(unsafe.Sizeof(flags)))
@@ -1243,9 +1236,9 @@ func setDeletePending(h windows.Handle, pending bool) error {
 	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, (*byte)(unsafe.Pointer(&pending)), 1)
 }
 
-// nextData returns where the first range of the file f at or after off and before size that may hold data, as
-// FSCTL_QUERY_ALLOCATED_RANGES finds it, starts and ends, or size for both if there is none, or off and size if f's
-// file system can't tell, leaving f's offset where it is.
+// nextData returns the start and end of the first range of f at or after off and before size that may hold data, as
+// FSCTL_QUERY_ALLOCATED_RANGES finds it, size for both if there is none, or off and size if f's file system can't tell,
+// leaving f's offset where it is.
 func nextData(f *os.File, off, size int64) (start, end int64, err error) {
 	// FILE_ALLOCATED_RANGE_BUFFERs: an offset and a length.
 	query := [2]int64{off, size - off}
@@ -1314,8 +1307,8 @@ func isJunction(path string, fi fs.FileInfo) (bool, error) {
 
 // volumeName is filepath.VolumeName, except that for a \\?\GLOBALROOT path, which goes on as an NT path, it gives the
 // volume whose file system Windows hands the rest to: the drive, UNC share or other volume after a directory of DOS
-// device names, such as \GLOBAL??\, the UNC share after \Device\Mup\ or the device of a network redirector, such as
-// \Device\LanmanRedirector\, and any names starting with ";" that pick a redirector or connection, or else the device
+// device names, such as \GLOBAL??\; the UNC share after \Device\Mup\ or a network redirector's device, such as
+// \Device\LanmanRedirector\, and any names starting with ";" that pick a redirector or connection; or else the device
 // after \Device\.
 func volumeName(path string) string {
 	const root = `\\?\GLOBALROOT`
@@ -1433,14 +1426,13 @@ func isTooLong(string, error) bool {
 }
 
 // readLink returns the target of the symlink or junction at path, which fi describes, as Windows follows it, and
-// whether it is a junction, or false for isLink if it is neither, or is a junction on a remote volume, which its server
-// follows rather than Windows here, so walkPath takes it as a directory. It fails for a symlink Windows won't follow,
-// as its symlink evaluation policy disables links of its kind, such as one on a remote volume to a local target.
-// Windows splits a target into names at each `\` alone, and fails to look up a name with a "/". A relative target has
-// its empty, "." and ".." elements removed lexically, keeping any trailing separator, and fails if it is empty or has a
-// "/" in a name left in it; with a leading separator, it starts at the root of path's volume and is returned as an
-// absolute target. An absolute target, stored as an NT path, fails if it has an empty element other than a trailing
-// one, a "." or ".." element, or a "/". It is returned in the \\?\ form, which Win32 passes on unchanged, with \\?\
+// whether it is a junction. isLink is false if it is neither, or is a junction on a remote volume, which its server
+// follows, so walkPath takes it as a directory. It fails for a symlink of a kind Windows's symlink evaluation policy
+// disables, such as one on a remote volume to a local target. Windows splits a target into names at each `\` alone, and
+// fails to look up a name with a "/". A relative target has its empty, "." and ".." elements removed lexically, keeping
+// any trailing separator, and fails if it is empty or has a "/" in a name left in it; with a leading separator, it
+// starts at the root of path's volume and is returned as absolute. An absolute target, stored as an NT path, fails if
+// it has a non-trailing empty element, a "." or ".." element, or a "/". It is returned in the \\?\ form, with \\?\
 // standing for \??\ and \\?\GLOBALROOT for the NT root.
 func readLink(path string, fi fs.FileInfo) (target string, isLink, junction bool, err error) {
 	// Lstat reports a junction as irregular rather than as a directory, or with GODEBUG winsymlink=0, as a symlink.
@@ -1552,9 +1544,9 @@ const (
 // ntQueryVolumeInformationFile returns information about the volume a handle is open on.
 var ntQueryVolumeInformationFile = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtQueryVolumeInformationFile")
 
-// checkSymlinkClass returns ERROR_SYMLINK_CLASS_DISABLED if Windows won't follow the symlink at path, as its symlink
-// evaluation policy disables links of its kind, such as one on a remote volume to a local target, which it checks only
-// in following the link.
+// checkSymlinkClass returns ERROR_SYMLINK_CLASS_DISABLED if the symlink at path is of a kind Windows's symlink
+// evaluation policy disables, such as one on a remote volume to a local target, which Windows checks only in following
+// the link.
 func checkSymlinkClass(path string) error {
 	p, err := windows.UTF16PtrFromString(fixLongPath(path))
 	if err != nil {
@@ -1637,8 +1629,8 @@ func readSubstituteName(path string) (name string, tag uint32, relative bool, er
 	return strings.Join(append(parts, windows.UTF16ToString(u)), "\x00"), tag, relative, nil
 }
 
-// fixLongPath returns path as os passes it to Win32: as it is, unless it is too long for Win32 to take that way and
-// not in the \\?\ or \??\ form already, when it is made absolute in the \\?\ form.
+// fixLongPath returns path as os passes it to Win32: as it is, unless it is too long for Win32 to take that way and not
+// in the \\?\ or \??\ form already, when it is made absolute in the \\?\ form.
 func fixLongPath(path string) string {
 	if strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\??\`) {
 		return path

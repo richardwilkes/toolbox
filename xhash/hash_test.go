@@ -447,10 +447,10 @@ func TestFloat32(t *testing.T) {
 	h10 := sha256.New()
 	xhash.Float32(h5, float32(0.0))
 	xhash.Float32(h6, float32(math.Copysign(0.0, -1))) // -0.0
-	xhash.Float32(h7, float32(math.Inf(1)))            // +Inf
-	xhash.Float32(h8, float32(math.Inf(-1)))           // -Inf
-	xhash.Float32(h9, float32(math.NaN()))             // NaN
-	xhash.Float32(h10, float32(math.NaN()))            // Another NaN
+	xhash.Float32(h7, float32(math.Inf(1)))
+	xhash.Float32(h8, float32(math.Inf(-1)))
+	xhash.Float32(h9, float32(math.NaN()))
+	xhash.Float32(h10, float32(math.NaN()))
 	hash5 := h5.Sum(nil)
 	hash6 := h6.Sum(nil)
 	hash7 := h7.Sum(nil)
@@ -525,10 +525,10 @@ func TestFloat64(t *testing.T) {
 	h10 := sha256.New()
 	xhash.Float64(h5, 0.0)
 	xhash.Float64(h6, math.Copysign(0.0, -1)) // -0.0
-	xhash.Float64(h7, math.Inf(1))            // +Inf
-	xhash.Float64(h8, math.Inf(-1))           // -Inf
-	xhash.Float64(h9, math.NaN())             // NaN
-	xhash.Float64(h10, math.NaN())            // Another NaN
+	xhash.Float64(h7, math.Inf(1))
+	xhash.Float64(h8, math.Inf(-1))
+	xhash.Float64(h9, math.NaN())
+	xhash.Float64(h10, math.NaN())
 	hash5 := h5.Sum(nil)
 	hash6 := h6.Sum(nil)
 	hash7 := h7.Sum(nil)

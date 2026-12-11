@@ -46,9 +46,9 @@ type gzipResponseWriter struct {
 	committed   bool
 }
 
-// GZipWrap wraps the given handler, providing automatic gzip compression when requests advertise that they accept the
-// gzip encoding. Every response gets Vary: Accept-Encoding, since whether it is compressed depends on that header. A
-// compressed response's strong ETag is made weak, since it no longer identifies the bytes sent.
+// GZipWrap wraps the handler, compressing responses with gzip for requests whose Accept-Encoding accepts it. Every
+// response gets Vary: Accept-Encoding, and a compressed response's strong ETag is made weak, as it no longer identifies
+// the bytes sent.
 func GZipWrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Add("Vary", "Accept-Encoding")
@@ -64,10 +64,9 @@ func GZipWrap(next http.Handler) http.Handler {
 	})
 }
 
-// acceptsGzip reports whether the Accept-Encoding header value accepts the gzip encoding. Codings and their optional
-// q-values are parsed per RFC 7231, so an explicit refusal ("gzip;q=0") is honored and gzip only matches as a whole
-// coding (not as a substring of, e.g., "x-gzip"). When gzip is not named, a wildcard ("*") with a non-zero q-value
-// also accepts it.
+// acceptsGzip reports whether the Accept-Encoding header value accepts gzip, parsing codings and q-values per RFC 7231,
+// so "gzip;q=0" refuses it. Only a whole "gzip" coding, matched case-insensitively, names it; if none does, a "*" with
+// a non-zero q-value accepts it.
 func acceptsGzip(acceptEncoding string) bool {
 	gzipQ := -1.0 // q-value of an explicit "gzip" coding, or -1 if absent
 	starQ := -1.0 // q-value of a "*" wildcard coding, or -1 if absent
@@ -85,8 +84,8 @@ func acceptsGzip(acceptEncoding string) bool {
 	return starQ > 0
 }
 
-// parseCoding parses a single Accept-Encoding element into its lowercased coding name and q-value (defaulting to 1.0
-// per RFC 7231 when no valid q parameter is present).
+// parseCoding parses an Accept-Encoding element into its lowercased coding and q-value, which is 1 if no valid q
+// parameter is present.
 func parseCoding(part string) (coding string, q float64) {
 	segments := strings.Split(part, ";")
 	coding = strings.ToLower(strings.TrimSpace(segments[0]))
@@ -113,16 +112,15 @@ func (w *gzipResponseWriter) Write(data []byte) (int, error) {
 	}
 	if !w.committed {
 		if !w.bodyAllowed() {
-			// Nothing to sniff or compress, so commit now and let the underlying writer reject the body with
-			// http.ErrBodyNotAllowed, as the caller expects.
+			// Nothing to sniff or compress, so commit now and let the underlying writer return http.ErrBodyNotAllowed.
 			if err := w.commit(false); err != nil {
 				return 0, err
 			}
 			return w.write(data)
 		}
-		// Hold back the start of the body, deferring the commit (and the compress-or-not decision), until sniffLen bytes
-		// arrive, so an empty-body response keeps its Content-Length instead of gaining a gzip header and an empty gzip
-		// stream, and the Content-Type is sniffed from as much of the body as net/http would use.
+		// Defer the commit, and with it the choice to compress, until sniffLen bytes arrive, so an empty body keeps its
+		// Content-Length instead of becoming an empty gzip stream, and a missing Content-Type is sniffed from as much
+		// of the body as net/http would use.
 		n := min(len(data), sniffLen-len(w.buf))
 		w.buf = append(w.buf, data[:n]...)
 		if len(w.buf) < sniffLen {
@@ -144,11 +142,10 @@ func (w *gzipResponseWriter) write(data []byte) (int, error) {
 	return w.w.Write(data)
 }
 
-// WriteHeader implements http.ResponseWriter. It records the final status and a snapshot of the header, which is what
-// net/http would send, but defers forwarding them to the underlying writer until the response is committed (once
-// sniffLen bytes of body are written, on any Write when the status cannot carry a body, on a Flush, or when the handler
-// returns), so the compress-or-not decision can be made once it is known whether the response carries a body. As in
-// net/http, calls after the final status has been recorded are ignored, and an invalid status code panics at the call.
+// WriteHeader implements http.ResponseWriter. As net/http does, it records the final status with a snapshot of the
+// header, ignores later calls, and panics on an invalid code. The status and header are forwarded on commit (once
+// sniffLen body bytes are written, on a Write when the status allows no body, or on a Flush, a Hijack, or the handler's
+// return), so whether to compress can be decided once it is known whether there is a body.
 func (w *gzipResponseWriter) WriteHeader(status int) {
 	if w.wroteHeader {
 		return
@@ -156,8 +153,8 @@ func (w *gzipResponseWriter) WriteHeader(status int) {
 	if status < 100 || status > 999 {
 		panic(fmt.Sprintf("invalid WriteHeader code %v", status))
 	}
-	// 1xx responses other than 101 Switching Protocols, which net/http treats as final, are interim; the final status
-	// arrives in a later call, so forward them without committing.
+	// A 1xx other than 101 Switching Protocols, which net/http treats as final, is interim, so forward it and wait for
+	// the final status.
 	if status >= http.StatusContinue && status < http.StatusOK && status != http.StatusSwitchingProtocols {
 		w.w.WriteHeader(status)
 		return
@@ -167,15 +164,13 @@ func (w *gzipResponseWriter) WriteHeader(status int) {
 	w.header = w.w.Header().Clone()
 }
 
-// commit forwards the recorded status and headers to the underlying writer exactly once, then writes the held-back
-// start of the body. When useGzip is true, gzip is installed unless the response cannot carry a body (101 Switching
-// Protocols, 204 No Content, 304 Not Modified), is a byte range (206 Partial Content), which addresses the uncompressed
-// body, or has already been encoded by the handler (an existing Content-Encoding), since overwriting that or
-// double-encoding the bytes would corrupt the content. Installing gzip drops the handler's Content-Length and
-// Accept-Ranges, which describe the uncompressed body, weakens a strong ETag, which identifies the uncompressed bytes,
-// so If-Range requests and caches cannot mix compressed and uncompressed ranges, and sniffs a missing Content-Type from
-// the held-back body. As in net/http, the headers forwarded are those recorded at WriteHeader; changes the handler made
-// since are put back into the header map afterward, so trailer values set in the meantime are still sent.
+// commit forwards the recorded status and header to the underlying writer, once, then writes the held-back body. If
+// useGzip is true, it installs gzip unless the status allows no body, the status is 206 Partial Content, whose range
+// addresses the uncompressed body, or the handler set a Content-Encoding. Installing gzip sniffs a missing Content-Type
+// from the held-back body, drops Content-Length and Accept-Ranges, which describe the uncompressed body, and weakens a
+// strong ETag, so If-Range requests and caches cannot mix compressed and uncompressed ranges. As in net/http, the
+// header sent is the one recorded at WriteHeader; changes the handler made since are put back into the header map
+// afterward, so trailers set in the meantime are still sent.
 func (w *gzipResponseWriter) commit(useGzip bool) error {
 	if w.committed {
 		return nil
@@ -186,9 +181,8 @@ func (w *gzipResponseWriter) commit(useGzip bool) error {
 	clear(header)
 	maps.Copy(header, w.header)
 	if useGzip && w.bodyAllowed() && w.status != http.StatusPartialContent && header.Get("Content-Encoding") == "" {
-		// net/http skips its automatic Content-Type sniffing once Content-Encoding is set (Go issue #31753), and
-		// sniffing compressed bytes would be wrong anyway, so sniff the uncompressed body here. As in net/http, a
-		// Content-Type key with a nil value or a Transfer-Encoding turns sniffing off.
+		// net/http does not sniff once Content-Encoding is set, and sniffing compressed bytes would be wrong anyway. As
+		// in net/http, a nil Content-Type value or a Transfer-Encoding turns sniffing off.
 		_, haveType := header["Content-Type"]
 		if len(w.buf) != 0 && !haveType && header.Get("Transfer-Encoding") == "" {
 			header.Set("Content-Type", http.DetectContentType(w.buf))
@@ -227,13 +221,13 @@ func (w *gzipResponseWriter) bodyAllowed() bool {
 }
 
 // finish runs after the wrapped handler returns or panics; handlerReturned is false in the latter case. It commits a
-// response that has not been committed yet and closes the gzip writer if one was installed, flushing the response if
-// it has http.TrailerPrefix trailers. A failure to send the rest of the response is logged unless the request's context
-// is done, as it is once the client has disconnected.
+// recorded status not yet committed and closes the gzip writer, if any, flushing the response if it has
+// http.TrailerPrefix trailers. A failure to send the rest of the response is logged unless the request's context is
+// done, as it is once the client has disconnected.
 func (w *gzipResponseWriter) finish(req *http.Request, handlerReturned bool) {
 	if handlerReturned && !w.wroteHeader && req.Method == http.MethodHead {
-		// Give a HEAD response left with an implicit 200 the same headers as one with an explicit 200. After a panic
-		// there is no implicit 200, so the status is left for a panic recovery further up to send.
+		// Give a HEAD response left with an implicit 200 the headers an explicit 200 would get. After a panic, the
+		// status is left for a panic recovery further up to send.
 		w.WriteHeader(http.StatusOK)
 	}
 	var err error
@@ -242,8 +236,8 @@ func (w *gzipResponseWriter) finish(req *http.Request, handlerReturned bool) {
 		case len(w.buf) != 0:
 			err = w.commit(true)
 		case req.Method == http.MethodHead && w.header.Get("Content-Length") != "0":
-			// A HEAD response carries no body but must advertise the same encoding as the GET response, so install gzip
-			// for its headers, then drop the writer so no gzip stream is sent.
+			// A HEAD response must advertise the encoding the GET response would have, so install gzip for its headers,
+			// then drop the writer so no gzip stream is sent.
 			err = w.commit(true)
 			w.gw = nil
 		default:
@@ -256,9 +250,8 @@ func (w *gzipResponseWriter) finish(req *http.Request, handlerReturned bool) {
 			err = closeErr
 		}
 		if err == nil && hasPrefixedTrailers(w.w.Header()) {
-			// Compression can leave too little output for net/http to have started sending the body, and a body it only
-			// starts once the handler returns gets a Content-Length, which cannot carry trailers. Flush now so chunked
-			// encoding is used.
+			// Compressed output can be too small for net/http to have started the body, and one it starts only once the
+			// handler returns gets a Content-Length, ruling out trailers, so flush to force chunking.
 			if flushErr := http.NewResponseController(w.w).Flush(); !errors.Is(flushErr, http.ErrNotSupported) {
 				err = flushErr
 			}
@@ -279,9 +272,8 @@ func hasPrefixedTrailers(header http.Header) bool {
 	return false
 }
 
-// Flush implements http.Flusher. A flush signals a streaming body, so it commits the response (installing gzip
-// compression) if that has not already happened, then flushes buffered compressed data and the underlying writer so
-// streaming responses such as Server-Sent Events reach the client promptly.
+// Flush implements http.Flusher. A flush signals a streaming body, so it commits the response, compressed if allowed,
+// then flushes the gzip stream and the underlying writer so data such as Server-Sent Events reaches the client.
 func (w *gzipResponseWriter) Flush() {
 	_ = w.FlushError() //nolint:errcheck // http.Flusher has no way to report it
 }
@@ -305,9 +297,9 @@ func (w *gzipResponseWriter) FlushError() error {
 	return http.NewResponseController(w.w).Flush()
 }
 
-// Hijack implements http.Hijacker. Like net/http, which sends a status the handler has set before handing over the
-// connection, it first passes on the recorded status with any held-back body (uncompressed) and flushes any compressed
-// data. A hijacked response counts as committed, so nothing more is sent on the connection.
+// Hijack implements http.Hijacker. As net/http sends a status set before a hijack, it first forwards the recorded
+// status with any held-back body, uncompressed, and flushes the gzip stream. Once hijacked, the response counts as
+// committed, so nothing more is sent.
 func (w *gzipResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	hijacker, ok := w.w.(http.Hijacker)
 	if !ok {
@@ -339,9 +331,8 @@ func (w *gzipResponseWriter) Push(target string, opts *http.PushOptions) error {
 	return http.ErrNotSupported
 }
 
-// Unwrap returns the wrapped http.ResponseWriter so that http.ResponseController can reach optional interfaces this
-// writer does not implement itself, such as deadline control (SetReadDeadline/SetWriteDeadline) and EnableFullDuplex.
-// Flush and FlushError are implemented here rather than delegated via Unwrap so the gzip stream is flushed too.
+// Unwrap returns the wrapped http.ResponseWriter, so http.ResponseController can reach the methods this writer lacks,
+// such as the deadline setters and EnableFullDuplex.
 func (w *gzipResponseWriter) Unwrap() http.ResponseWriter {
 	return w.w
 }

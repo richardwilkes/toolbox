@@ -22,8 +22,7 @@ import (
 // Limiter provides a rate limiter.
 type Limiter interface {
 	// New returns a child limiter whose effective capacity is also capped by this limiter's. A capacity less than 1 is
-	// treated as 1. If this limiter is closed, it returns itself so that chained calls report the closed state rather
-	// than panicking on a nil interface.
+	// treated as 1. If this limiter is closed, it returns itself, so calls on the result report the closed state.
 	New(capacity int) Limiter
 
 	// Cap returns the capacity per time period. If applyParentCaps is true, the result is also capped by every
@@ -77,8 +76,8 @@ type request struct {
 	amount  int
 }
 
-// settle sends the request's outcome and unregisters its withdrawal. The controller lock must be held, and the request
-// must be removed from the waiting list before it is released.
+// settle sends the request's outcome and unregisters its withdrawal. The controller lock must be held and not released
+// until the request is removed from the waiting list.
 func (r *request) settle(err error) {
 	if r.stop != nil {
 		r.stop()
@@ -183,8 +182,6 @@ func (l *limiter) New(capacity int) Limiter {
 	l.controller.lock.Lock()
 	defer l.controller.lock.Unlock()
 	if l.closed {
-		// Return the closed limiter itself rather than nil so that chained calls such as parent.New(n).Use(...) report
-		// the closed state instead of panicking on a nil interface.
 		return l
 	}
 	child := &limiter{
@@ -281,9 +278,8 @@ func (l *limiter) UseContext(ctx context.Context, amount int) <-chan error {
 	return done
 }
 
-// mustWait reports whether an earlier request is still waiting for room in this limiter or one of its ancestors, in
-// which case a new request on this limiter must queue behind it so that requests competing for the same capacity are
-// granted in arrival order. The controller lock must be held.
+// mustWait reports whether an earlier request is waiting for room in this limiter or an ancestor, in which case a new
+// request on this limiter must queue behind it to preserve arrival order. The controller lock must be held.
 func (l *limiter) mustWait() bool {
 	for _, req := range l.controller.waiting {
 		for p := req.limiter; p != nil; p = p.parent {
@@ -306,7 +302,6 @@ func (l *limiter) heldBack() bool {
 	return false
 }
 
-// isSelfOrAncestorOf reports whether this limiter is other or one of its ancestors.
 func (l *limiter) isSelfOrAncestorOf(other *limiter) bool {
 	for ; other != nil; other = other.parent {
 		if other == l {

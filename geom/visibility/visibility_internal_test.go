@@ -22,7 +22,7 @@ func TestLessThanSortsMissedLinesLast(t *testing.T) {
 	c := check.New(t)
 
 	position := geom.NewPoint(0, 0)
-	destination := geom.NewPoint(1, 0) // The ray runs along +X
+	destination := geom.NewPoint(1, 0) // The ray runs along +X.
 	const (
 		near = iota
 		far
@@ -32,8 +32,8 @@ func TestLessThanSortsMissedLinesLast(t *testing.T) {
 	lines := []geom.Line{
 		near:       geom.NewLine(geom.NewPoint(10, -5), geom.NewPoint(10, 5)),
 		far:        geom.NewLine(geom.NewPoint(20, -5), geom.NewPoint(20, 5)),
-		missed:     geom.NewLine(geom.NewPoint(5, 3), geom.NewPoint(15, 3)),   // Parallel to the ray
-		alsoMissed: geom.NewLine(geom.NewPoint(5, -3), geom.NewPoint(15, -3)), // Parallel to the ray
+		missed:     geom.NewLine(geom.NewPoint(5, 3), geom.NewPoint(15, 3)),   // Parallel to the ray.
+		alsoMissed: geom.NewLine(geom.NewPoint(5, -3), geom.NewPoint(15, -3)), // Parallel to the ray.
 	}
 
 	v := New(geom.NewRect(0, 0, 100, 100), nil)
@@ -42,9 +42,8 @@ func TestLessThanSortsMissedLinesLast(t *testing.T) {
 	c.True(h.lessThan(near, far, destination))
 	c.False(h.lessThan(far, near, destination))
 
-	// A line the ray misses has to sort as infinitely far away, so a line the ray actually hits always displaces it.
-	// Reporting false in both directions would break the strict weak ordering the heap relies on and would leave the
-	// missed line parked at the front of the heap as the reported nearest occluder.
+	// A missed line sorts as infinitely far away, behind any line the ray hits. Reporting false both ways would break
+	// the strict weak ordering the heap relies on and could leave the missed line at the front as the nearest occluder.
 	c.True(h.lessThan(near, missed, destination))
 	c.False(h.lessThan(missed, near, destination))
 	c.True(h.lessThan(far, missed, destination))
@@ -58,10 +57,9 @@ func TestLessThanSortsMissedLinesLast(t *testing.T) {
 func TestLessThanIsStrictWeakOrderingAtEpsilonScale(t *testing.T) {
 	c := check.New(t)
 
-	// Walls whose ray crossings sit within a few tolerances of each other used to be ordered through a non-transitive
-	// pairwise epsilon-equality gate, which admitted genuine cycles (a < b < c < a) that every insertion order turned
-	// into a heap whose front was beaten by another element. The bucketed comparison has to be asymmetric and
-	// transitive, with transitive equivalence, for every pair and triple.
+	// Walls whose ray crossings lie within a few tolerances of each other are where a pairwise epsilon-equality
+	// comparison admits cycles (a < b < c < a). The ordering must be asymmetric and transitive, with transitive
+	// equivalence, for every pair and triple.
 	v := New(geom.NewRect(0, 0, 100, 100), nil)
 	eps := v.epsilon
 	viewPt := geom.NewPoint(0, 0)
@@ -98,11 +96,9 @@ func TestLessThanIsStrictWeakOrderingAtEpsilonScale(t *testing.T) {
 func TestComputePolygonToleratesEmptyHeap(t *testing.T) {
 	c := check.New(t)
 
-	// PolygonFrom always appends the four bounds edges, so it is not known to be able to drain the heap. Calling
-	// computePolygon directly with lines that do not enclose the view point does drain it, which is enough to pin the
-	// guards on the nearest-occluder lookups. computePolygon works in scene-local coordinates, so the bounds is
-	// centered on the origin to make the world and scene-local frames coincide, keeping these lines and the view point
-	// in the same frame as v.bounds rather than exercising the guards only by geometric luck.
+	// PolygonFrom always adds the four bounds edges, so it is not known to drain the heap; computePolygon is called
+	// directly with lines that do not enclose the view point, which does. The bounds is centered on the origin so that
+	// world and scene-local coordinates coincide.
 	v := New(geom.NewRect(-50, -50, 100, 100), nil)
 	viewPt := geom.NewPoint(0, 0)
 	for _, lines := range [][]geom.Line{
@@ -123,8 +119,7 @@ func TestPointEpsilonTracksFeatureAndExtent(t *testing.T) {
 
 	c.Equal(float32(0.01), pointEpsilon(100, 100))
 	c.Equal(float32(0.0001), pointEpsilon(1, 1))
-	// An elongated scene takes its tolerance from the finer dimension so that dimension is not swallowed, with the
-	// noise floor still proportional to the overall extent, which is what bounds the rounding noise of scene-local
+	// An elongated scene's tolerance is floored by its overall extent, which bounds the rounding noise of scene-local
 	// coordinates.
 	c.Equal(float32(1000)*extentNoiseRatio, pointEpsilon(0.05, 1000))
 	c.Equal(float32(minPointEpsilon), pointEpsilon(0, 0))
@@ -138,8 +133,7 @@ func TestIntersectLinesRejectsNearlyParallel(t *testing.T) {
 	_, ok := intersectLines(geom.NewPoint(0, 0), geom.NewPoint(10, 0), geom.NewPoint(0, 5), geom.NewPoint(10, 5))
 	c.False(ok)
 
-	// Nearly parallel. Testing ub against zero exactly used to accept this and hand back a point tens of millions of
-	// units away, a distance that dominates every comparison it then takes part in.
+	// Nearly parallel: an exact-zero test would accept this and return a point tens of millions of units away.
 	_, ok = intersectLines(geom.NewPoint(0, 0), geom.NewPoint(10, 0), geom.NewPoint(0, 5), geom.NewPoint(10, 5.000001))
 	c.False(ok)
 
@@ -163,19 +157,19 @@ func TestSegmentIntersectionMatchesLineIntersection(t *testing.T) {
 		name string
 		a, b geom.Line
 	}{
-		// Plain float64 cross products no longer cancel, which reported this overlap as no intersection at all.
+		// Plain float64 cross products do not cancel here and would report no intersection.
 		{
 			"diagonal overlap at widely differing magnitudes",
 			geom.NewLine(geom.NewPoint(0.0007933704, 0.0023801113), geom.NewPoint(6.2913126e+08, 1.8873938e+09)),
 			geom.NewLine(geom.NewPoint(0.0007483233, 0.0022449698), geom.NewPoint(1.5376128e+08, 4.6128384e+08)),
 		},
-		// Interpolating the overlap ends along the first segment moved an end off the input point bounding it.
+		// Interpolating the overlap ends along the first segment would move an end off the input point bounding it.
 		{
 			"diagonal overlap ends are input points",
 			geom.NewLine(geom.NewPoint(5.634875e+08, 1.6904625e+09), geom.NewPoint(0.0008845276, 0.0026535827)),
 			geom.NewLine(geom.NewPoint(0.0010061474, 0.003018442), geom.NewPoint(8.718559e+08, 2.6155676e+09)),
 		},
-		// Interpolation also collapsed an overlap far shorter than the first segment to a single point outside it.
+		// Interpolation would also collapse an overlap far shorter than the first segment to a single point outside it.
 		{
 			"diagonal overlap far shorter than the first segment",
 			geom.NewLine(geom.NewPoint(0x1p30, 3*0x1p30), geom.NewPoint(0x1p-10, 3*0x1p-10)),
@@ -222,9 +216,8 @@ func checkLineHeapInvariants(t *testing.T, lines []geom.Line, epsilon, angleEps 
 	c := check.New(t)
 	rng := rand.New(rand.NewPCG(1, 1967)) //nolint:gosec // Yes, it is ok to use a weak prng here
 	viewPt := geom.NewPoint(50, 50)
-	// One destination throughout gives a single consistent ordering, which is what these invariants are stated
-	// against. The sweep varies the destination per operation, so it only ever relies on the ordering being correct
-	// for the destination in hand.
+	// A single destination gives the one ordering these invariants are stated against; the sweep relies on the ordering
+	// only for the destination in hand.
 	destination := geom.NewPoint(120, 63)
 	h := newLineHeap(lines, viewPt, epsilon, angleEps)
 	present := make(map[int]bool, len(lines))

@@ -23,9 +23,8 @@ type Fraction[T fixed.Dx] struct {
 	Denominator Int[T]
 }
 
-// NewFraction creates a new fractional value from a string. A part that cannot be parsed becomes what
-// FromStringForced() returns for it: 0 if malformed, or the saturated bound if out of range. Use NewFractionChecked()
-// to have such a part reported.
+// NewFraction creates a new fractional value from a string. Each part is parsed as by FromStringForced(), so a
+// malformed part becomes 0 and an out-of-range one saturates; use NewFractionChecked() to detect either.
 func NewFraction[T fixed.Dx](s string) Fraction[T] {
 	parts := strings.SplitN(s, "/", 2)
 	f := Fraction[T]{
@@ -122,8 +121,8 @@ func (f Fraction[T]) Div(other Fraction[T]) Fraction[T] {
 	}
 }
 
-// Simplify returns the fraction normalized and reduced by the GCD of its numerator and denominator. If either cannot
-// be represented as an int, the fraction is returned normalized but not reduced.
+// Simplify returns the fraction normalized and reduced by the GCD of its numerator and denominator. If either is not a
+// whole number, the fraction is returned normalized but not reduced.
 func (f Fraction[T]) Simplify() Fraction[T] {
 	n := f
 	n.Normalize()
@@ -155,6 +154,7 @@ func (f Fraction[T]) StringWithSign() string {
 	return s + "/" + n.Denominator.String()
 }
 
+// String implements fmt.Stringer.
 func (f Fraction[T]) String() string {
 	n := f
 	n.Normalize()

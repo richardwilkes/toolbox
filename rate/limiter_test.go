@@ -135,7 +135,6 @@ func TestUseAmountGreaterThanCapacity(t *testing.T) {
 			}
 			defer root.Close()
 
-			// The amount can never be satisfied, so it must be rejected promptly rather than queued forever.
 			select {
 			case err := <-rl.Use(tc.amount):
 				c.HasError(err)
@@ -159,8 +158,7 @@ func TestQueuedRequestRejectedWhenParentCapLowered(t *testing.T) {
 	// Queue a child request that is valid right now (60 <= the effective cap of 100).
 	done := child.Use(60)
 
-	// Lower the parent's cap below the queued amount; the re-check must now reject the request rather than leave it
-	// queued forever.
+	// Lowering the parent's cap below the queued amount must reject the request.
 	parent.SetCap(50)
 
 	select {
@@ -225,7 +223,7 @@ func TestUseFIFOOrdering(t *testing.T) {
 				return rl.Use(amount)
 			}
 
-			// Use part of the period so a large request must wait for the next period while spare capacity remains.
+			// Use part of the capacity so a large request must wait for the next period while spare capacity remains.
 			c.NoError(<-use(10))
 
 			big := use(10)
@@ -235,8 +233,7 @@ func TestUseFIFOOrdering(t *testing.T) {
 			small1 := use(1)
 			small2 := use(1)
 
-			// Each check runs right after submission or the start of a period, well within the period, so no period can
-			// have ended in between.
+			// Each check runs right after submission or the start of a period, so no period can have ended in between.
 			assertPending := func(ch <-chan error, name string) {
 				select {
 				case err := <-ch:
@@ -247,7 +244,6 @@ func TestUseFIFOOrdering(t *testing.T) {
 			assertPending(small1, "small1")
 			assertPending(small2, "small2")
 
-			// The large request must eventually be served rather than starved by later requests.
 			select {
 			case err := <-big:
 				c.NoError(err)
@@ -458,14 +454,14 @@ func TestLastUsed(t *testing.T) {
 
 	err = <-rl.Use(20)
 	c.NoError(err)
-	c.Equal(0, rl.LastUsed()) // Should still be 0 until reset
+	c.Equal(0, rl.LastUsed())
 
 	time.Sleep(60 * time.Millisecond)
 
 	// After the reset, LastUsed reflects the previous period's usage.
 	err = <-rl.Use(10)
 	c.NoError(err)
-	c.Equal(50, rl.LastUsed()) // Should show usage from previous period
+	c.Equal(50, rl.LastUsed())
 
 	rl.Close()
 }
@@ -537,7 +533,7 @@ func TestChildLimiterRemovedFromParentOnClose(t *testing.T) {
 	c.False(child.Closed())
 	child.Close()
 	c.True(child.Closed())
-	c.False(parent.Closed()) // Parent should still be open
+	c.False(parent.Closed())
 
 	parent.Close()
 }
@@ -547,7 +543,6 @@ func TestNewOnClosedLimiter(t *testing.T) {
 	rl := rate.New(100, time.Second)
 	rl.Close()
 
-	// New on a closed limiter returns a non-nil, closed limiter rather than nil.
 	child := rl.New(50)
 	c.NotNil(child)
 	c.True(child.Closed())

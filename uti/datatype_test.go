@@ -39,7 +39,6 @@ func TestConformsTo(t *testing.T) {
 func TestByExtension(t *testing.T) {
 	c := check.New(t)
 
-	// Regression check: byExtension was once mistakenly populated from MimeTypes rather than Extensions.
 	c.Equal([]*uti.DataType{uti.JSON}, uti.ByExtension(".json"))
 	c.Equal([]*uti.DataType{uti.PlainText}, uti.ByExtension(".txt"))
 	c.Equal([]*uti.DataType{uti.PNG}, uti.ByExtension(".png"))

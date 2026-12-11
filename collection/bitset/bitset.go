@@ -146,9 +146,8 @@ func (b *BitSet) ClearRange(start, end int) {
 	if i1 > maximum {
 		return
 	}
-	// endWord is the word containing 'end', while i2 is capped to the allocated storage. When 'end' lies beyond the
-	// storage, i2 < endWord and the capped final word is wholly inside the range, so its hi bound must remain
-	// bitIndexMask rather than (end & bitIndexMask); comparing against endWord (not i2) preserves that.
+	// Compare against endWord, not the capped i2: when 'end' lies beyond the storage, word i2 lies wholly inside the
+	// range, so its hi bound must stay bitIndexMask.
 	endWord := end >> addressBitsPerWord
 	i2 := min(endWord, maximum)
 	for i := i1; i <= i2; i++ {

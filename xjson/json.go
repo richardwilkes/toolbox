@@ -55,9 +55,9 @@ func Save(path string, data any, format bool) error {
 	return SaveWithMode(path, data, format, 0o666)
 }
 
-// SaveWithMode saves JSON data to the specified path. This will use xos.WriteSafeFileWithMode so that a failure does
-// not overwrite any original file that may have been present. If the file does not exist, it is created with the given
-// mode (before umask); an existing file keeps the mode it has.
+// SaveWithMode encodes 'data' as JSON to 'path', indented if 'format' is true, via xos.WriteSafeFileWithMode, so a
+// failure does not overwrite an existing file. If the file does not exist, it is created with 'mode' (before umask); an
+// existing file keeps the mode it has.
 func SaveWithMode(path string, data any, format bool, mode fs.FileMode) error {
 	if err := xos.WriteSafeFileWithMode(path, mode, func(w io.Writer) error {
 		encoder := json.NewEncoder(w)

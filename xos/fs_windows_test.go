@@ -112,8 +112,8 @@ func setReparsePoint(t *testing.T, link string, tag, flags uint32, target, print
 	if err != nil {
 		t.Fatal(err)
 	}
-	// After the tag and the length of what follows the 8-byte header come the offset into the path buffer and the
-	// length of the substitute name and of the print name, then, for a symlink only, its flags, and finally the path
+	// The 8-byte header holds the tag and the length of what follows it. Then come the offset into the path buffer and
+	// the length of the substitute name and of the print name, for a symlink only its flags, and finally the path
 	// buffer, holding each name with a terminating NUL.
 	start := 16
 	if tag == windows.IO_REPARSE_TAG_SYMLINK {
@@ -205,12 +205,11 @@ func setDACL(t *testing.T, path, sddl string) {
 	}
 }
 
-// TestSafeFilePreservesExistingWindowsMetadata verifies that committing a SafeFile over an existing file keeps what
-// describes that file on Windows besides its mode: its DACL as it is, whether protected or with ACEs inherited from its
-// directory or from one it was moved from, its hidden, system and temporary attributes, its encryption or compression,
-// its sparseness, its extended attributes and its other streams; that while written, the temporary file is encrypted
-// or compressed, and sparse, as the file is, and readable by no one else; and that a commit that the DACL keeps from
-// replacing the file leaves the file as it was and nothing else behind.
+// TestSafeFilePreservesExistingWindowsMetadata verifies that committing a SafeFile over an existing file keeps its DACL
+// as it is, whether protected or with ACEs inherited from its directory or one it was moved from, its hidden, system
+// and temporary attributes, encryption or compression, sparseness, extended attributes and other streams; that the
+// temporary file is encrypted or compressed, and sparse, as the file is, and readable by no one else; and that a commit
+// the DACL keeps from replacing the file leaves it as it was, with nothing else behind.
 func TestSafeFilePreservesExistingWindowsMetadata(t *testing.T) {
 	const attrs = windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SYSTEM | windows.FILE_ATTRIBUTE_TEMPORARY
 	user, userErr := windows.GetCurrentProcessToken().GetTokenUser()
@@ -441,8 +440,8 @@ func volumeFlags(t *testing.T, path string) uint32 {
 	return flags
 }
 
-// othersAccess returns the SIDs, other than its owner's and OWNER RIGHTS, that the DACL of path allows access, or ""
-// if there are none.
+// othersAccess returns the SIDs, other than its owner's and OWNER RIGHTS, that the DACL of path allows access, or "" if
+// there are none.
 func othersAccess(t *testing.T, path string) string {
 	t.Helper()
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
@@ -491,8 +490,7 @@ func daclString(t *testing.T, path string) string {
 	return s[max(strings.Index(s, "D:"), 0):]
 }
 
-// adminSharePath returns path, an absolute path on a drive, as a UNC path through the drive's admin share on
-// localhost.
+// adminSharePath returns path, an absolute path on a drive, as a UNC path through the drive's admin share on localhost.
 func adminSharePath(t *testing.T, path string) string {
 	t.Helper()
 	drive := filepath.VolumeName(path)

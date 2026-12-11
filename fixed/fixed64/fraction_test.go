@@ -52,17 +52,17 @@ func TestFractionFunctions(t *testing.T) {
 func testFractionFunctions[T fixed.Dx](t *testing.T) {
 	c := check.New(t)
 
-	frac := fixed64.NewFraction[T]("3/4") // 3/4
+	frac := fixed64.NewFraction[T]("3/4")
 	result := frac.Value().String()
-	c.True(strings.HasPrefix(result, "0.7")) // Should be 0.75 or 0.7 depending on precision
+	c.True(strings.HasPrefix(result, "0.7")) // 0.75, or 0.7 for D1
 
-	frac2 := fixed64.NewFraction[T]("6/-8") // 6/-8 should become -6/8
+	frac2 := fixed64.NewFraction[T]("6/-8")
 	frac2.Normalize()
 	c.Equal("-6/8", frac2.String()) // Normalize doesn't reduce fractions, just fixes sign
 
 	frac3 := fixed64.NewFraction[T]("6/8")
 	frac3.Normalize()
-	c.Equal("6/8", frac3.String()) // Should remain unchanged
+	c.Equal("6/8", frac3.String())
 
 	posFrac := fixed64.NewFraction[T]("1/2")
 	c.Equal("+1/2", posFrac.StringWithSign())
