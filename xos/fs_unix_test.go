@@ -19,8 +19,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xos"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xos"
 )
 
 // TestCopyModeFollowsUmask verifies that Copy gives a new destination the source's mode as the umask leaves it, without

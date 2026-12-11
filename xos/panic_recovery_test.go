@@ -15,9 +15,9 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/errs"
-	"github.com/richardwilkes/toolbox/v2/xos"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/errs"
+	"github.com/richardwilkes/toolbox/v3/xos"
 )
 
 func TestPanicRecovery_NoPanic(t *testing.T) {

@@ -22,9 +22,9 @@ import (
 var StackFuncPrefixesToFilter = []string{
 	"runtime.",
 	"testing.",
-	"github.com/richardwilkes/toolbox/v2/xos.PanicRecovery",
-	"github.com/richardwilkes/toolbox/v2/errs.New",
-	"github.com/richardwilkes/toolbox/v2/errs.Wrap",
+	"github.com/richardwilkes/toolbox/v3/xos.PanicRecovery",
+	"github.com/richardwilkes/toolbox/v3/errs.New",
+	"github.com/richardwilkes/toolbox/v3/errs.Wrap",
 }
 
 // StackTrace returns a text representation of each frame in the stack trace. 'skip' is the number of stack frames to

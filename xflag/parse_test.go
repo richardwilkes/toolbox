@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xflag"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xflag"
 )
 
 // TestParsePostParseOrdering verifies that Parse runs post-parse functions in ascending priority order, and in

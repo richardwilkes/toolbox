@@ -17,9 +17,9 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/richardwilkes/toolbox/v2/collection/quadtree"
-	"github.com/richardwilkes/toolbox/v2/geom"
-	"github.com/richardwilkes/toolbox/v2/xmath"
+	"github.com/richardwilkes/toolbox/v3/collection/quadtree"
+	"github.com/richardwilkes/toolbox/v3/geom"
+	"github.com/richardwilkes/toolbox/v3/xmath"
 )
 
 const (
@@ -2572,7 +2572,8 @@ func (v *Visibility) PolygonFrom(viewPt geom.Point) []geom.Point {
 		lines = collectLines(line, intersections, lines, &v.bounds, v.epsilon)
 	}
 
-	lines = append(lines,
+	lines = append(
+		lines,
 		geom.NewLine(v.bounds.Point, v.bounds.TopRight()),
 		geom.NewLine(v.bounds.TopRight(), v.bounds.BottomRight()),
 		geom.NewLine(v.bounds.BottomRight(), v.bounds.BottomLeft()),

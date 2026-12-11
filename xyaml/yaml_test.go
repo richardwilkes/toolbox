@@ -15,8 +15,8 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xyaml"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xyaml"
 )
 
 func TestLoadSaveYAML(t *testing.T) {

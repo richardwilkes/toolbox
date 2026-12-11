@@ -12,8 +12,8 @@ package xunicode_test
 import (
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xunicode"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xunicode"
 )
 
 func TestIsVowel(t *testing.T) {

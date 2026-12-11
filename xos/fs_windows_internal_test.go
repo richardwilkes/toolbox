@@ -23,7 +23,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/richardwilkes/toolbox/v2/check"
+	"github.com/richardwilkes/toolbox/v3/check"
 	"golang.org/x/sys/windows"
 )
 

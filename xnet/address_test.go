@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xnet"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xnet"
 )
 
 // TestExternalAddressesWithCancelledContext verifies that an already-canceled context yields nil without any network

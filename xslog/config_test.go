@@ -16,10 +16,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xflag"
-	"github.com/richardwilkes/toolbox/v2/xos"
-	"github.com/richardwilkes/toolbox/v2/xslog"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xflag"
+	"github.com/richardwilkes/toolbox/v3/xos"
+	"github.com/richardwilkes/toolbox/v3/xslog"
 )
 
 func TestConfig(t *testing.T) {

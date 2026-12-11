@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/richardwilkes/toolbox/v2/errs"
+	"github.com/richardwilkes/toolbox/v3/errs"
 )
 
 // ParseDuration parses a duration string in the format produced by FormatDuration. The fractional seconds component,

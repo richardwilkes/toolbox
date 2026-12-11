@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/richardwilkes/toolbox/v2/xhttp"
-	"github.com/richardwilkes/toolbox/v2/xio"
+	"github.com/richardwilkes/toolbox/v3/xhttp"
+	"github.com/richardwilkes/toolbox/v3/xio"
 )
 
 // maxResponseBytes bounds the body read from each site, as a valid response holds just an IP address.

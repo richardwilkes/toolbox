@@ -12,7 +12,7 @@ package bitset
 import (
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
+	"github.com/richardwilkes/toolbox/v3/check"
 )
 
 func TestBitSet(t *testing.T) {

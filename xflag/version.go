@@ -13,8 +13,8 @@ import (
 	"flag"
 	"fmt"
 
-	"github.com/richardwilkes/toolbox/v2/i18n"
-	"github.com/richardwilkes/toolbox/v2/xos"
+	"github.com/richardwilkes/toolbox/v3/i18n"
+	"github.com/richardwilkes/toolbox/v3/xos"
 )
 
 // VersionFlagPriority is the priority used when adding the automatic post-parse function for the version flags.

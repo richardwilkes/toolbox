@@ -20,7 +20,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/richardwilkes/toolbox/v2/errs"
+	"github.com/richardwilkes/toolbox/v3/errs"
 )
 
 // See https://en.wikipedia.org/wiki/Apple_Icon_Image_format for information on the .icns file format.

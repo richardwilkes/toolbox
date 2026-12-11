@@ -15,8 +15,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xflag"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xflag"
 )
 
 func TestSplitCommandLine(t *testing.T) {

@@ -16,9 +16,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/errs"
-	"github.com/richardwilkes/toolbox/v2/xos"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/errs"
+	"github.com/richardwilkes/toolbox/v3/xos"
 )
 
 func ExampleError() {
@@ -28,15 +28,15 @@ func ExampleError() {
 		return empty[0] // trigger a panic due to an index out of range
 	}()
 	// Output: recovered from panic
-	//     [github.com/richardwilkes/toolbox/v2/errs_test.ExampleError.func1] errs/errors_test.go:28
-	//     [github.com/richardwilkes/toolbox/v2/errs_test.ExampleError] errs/errors_test.go:29
+	//     [github.com/richardwilkes/toolbox/v3/errs_test.ExampleError.func1] errs/errors_test.go:28
+	//     [github.com/richardwilkes/toolbox/v3/errs_test.ExampleError] errs/errors_test.go:29
 	//   Caused by: runtime error: index out of range [0] with length 0
 }
 
 func TestDetail(t *testing.T) {
 	c := check.New(t)
 	detail := errs.New("").Detail()
-	c.HasPrefix(detail, "    [github.com/richardwilkes/toolbox/v2/errs_test.TestDetail] errs/errors_test.go:")
+	c.HasPrefix(detail, "    [github.com/richardwilkes/toolbox/v3/errs_test.TestDetail] errs/errors_test.go:")
 	detail = (&errs.Error{}).Detail()
 	c.Equal("<no detail>", detail)
 }

@@ -20,7 +20,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/richardwilkes/toolbox/v2/errs"
+	"github.com/richardwilkes/toolbox/v3/errs"
 )
 
 // See https://en.wikipedia.org/wiki/ICO_(file_format) for information on the .ico file format.

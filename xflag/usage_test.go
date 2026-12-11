@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xflag"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xflag"
 )
 
 // usageOutput applies SetUsage, with hiddenFlags, to a flag set with three flags and returns the usage text it emits. A

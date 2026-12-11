@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/richardwilkes/toolbox/v2/errs"
+	"github.com/richardwilkes/toolbox/v3/errs"
 )
 
 // openerFailureWindow is how long OpenBrowser waits for the opener to exit before assuming it succeeded.

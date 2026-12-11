@@ -15,8 +15,8 @@ import (
 	"image/draw"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/ximage"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/ximage"
 )
 
 func TestStackAtNormalizesNegativeOrigins(t *testing.T) {

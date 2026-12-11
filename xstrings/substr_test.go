@@ -13,8 +13,8 @@ package xstrings_test
 import (
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xstrings"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xstrings"
 )
 
 func TestFirstN(t *testing.T) {

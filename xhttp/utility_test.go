@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xhttp"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xhttp"
 )
 
 // TestJSONResponse verifies that JSONResponse sends the status with the encoded data, and that data it cannot encode

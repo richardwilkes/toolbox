@@ -15,9 +15,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/collection/quadtree"
-	"github.com/richardwilkes/toolbox/v2/geom"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/collection/quadtree"
+	"github.com/richardwilkes/toolbox/v3/geom"
 )
 
 type node struct {

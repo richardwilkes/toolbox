@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/fixed"
-	"github.com/richardwilkes/toolbox/v2/fixed/fixed128"
-	"github.com/richardwilkes/toolbox/v2/fixed/fixed64"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/fixed"
+	"github.com/richardwilkes/toolbox/v3/fixed/fixed128"
+	"github.com/richardwilkes/toolbox/v3/fixed/fixed64"
 	"gopkg.in/yaml.v3"
 )
 

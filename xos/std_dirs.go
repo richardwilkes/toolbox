@@ -15,7 +15,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/richardwilkes/toolbox/v2/errs"
+	"github.com/richardwilkes/toolbox/v3/errs"
 )
 
 // HomeDir returns the current user's home directory, falling back to os.TempDir() if it cannot be determined. The

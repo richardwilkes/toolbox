@@ -21,9 +21,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/richardwilkes/toolbox/v2/xio"
-	"github.com/richardwilkes/toolbox/v2/xos"
-	"github.com/richardwilkes/toolbox/v2/xreflect"
+	"github.com/richardwilkes/toolbox/v3/xio"
+	"github.com/richardwilkes/toolbox/v3/xos"
+	"github.com/richardwilkes/toolbox/v3/xreflect"
 )
 
 // Constants for various protocols.
@@ -322,7 +322,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		} else {
 			msg = md.LogMsg
 		}
-		md.Logger.Info(msg,
+		md.Logger.Info(
+			msg,
 			"status", sw.Status(),
 			"bytes", sw.BytesWritten(),
 			slog.String("elapsed", fmt.Sprintf("%d.%03dms", millis, micros)),

@@ -12,7 +12,7 @@ package xstrings
 import (
 	"strings"
 
-	"github.com/richardwilkes/toolbox/v2/xunicode"
+	"github.com/richardwilkes/toolbox/v3/xunicode"
 )
 
 // Wrap text to maxColumns, as measured by xunicode.RuneWidth, prefixing each line with prefix. Words are never broken,

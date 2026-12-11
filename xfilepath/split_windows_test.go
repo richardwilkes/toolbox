@@ -12,8 +12,8 @@ package xfilepath_test
 import (
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xfilepath"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xfilepath"
 )
 
 func TestWindowsSplit(t *testing.T) {

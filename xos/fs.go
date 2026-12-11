@@ -21,8 +21,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/richardwilkes/toolbox/v2/errs"
-	"github.com/richardwilkes/toolbox/v2/xio"
+	"github.com/richardwilkes/toolbox/v3/errs"
+	"github.com/richardwilkes/toolbox/v3/xio"
 )
 
 // IsDir returns true if the specified path exists and is a directory.

@@ -16,8 +16,8 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xcrypto"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xcrypto"
 )
 
 // TestEncryptDecryptStreamVariousSizes exercises the chunking boundaries: empty, sub-chunk, and exact and partial

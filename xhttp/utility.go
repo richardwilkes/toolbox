@@ -20,7 +20,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/richardwilkes/toolbox/v2/errs"
+	"github.com/richardwilkes/toolbox/v3/errs"
 )
 
 // DefaultMaxJSONBodySize is the limit, in bytes, ExtractJSONBody places on the request body. It matches the limit

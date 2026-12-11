@@ -12,8 +12,8 @@ package xbytes_test
 import (
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xbytes"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xbytes"
 )
 
 func TestUnquoteBytes(t *testing.T) {

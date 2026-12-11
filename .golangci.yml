@@ -37,17 +37,17 @@ linters:
         - fmt.Fprintf
         - fmt.Fprintln
         - (fmt.State).Write
-        - (*github.com/richardwilkes/toolbox/v2/xterm.AnsiWriter).Write
-        - (*github.com/richardwilkes/toolbox/v2/xterm.AnsiWriter).WriteByte
-        - (*github.com/richardwilkes/toolbox/v2/xterm.AnsiWriter).WriteString
-        - (*github.com/richardwilkes/toolbox/v2/xbytes.InsertBuffer).Insert
-        - (*github.com/richardwilkes/toolbox/v2/xbytes.InsertBuffer).InsertByte
-        - (*github.com/richardwilkes/toolbox/v2/xbytes.InsertBuffer).InsertRune
-        - (*github.com/richardwilkes/toolbox/v2/xbytes.InsertBuffer).InsertString
-        - (*github.com/richardwilkes/toolbox/v2/xbytes.InsertBuffer).Write
-        - (*github.com/richardwilkes/toolbox/v2/xbytes.InsertBuffer).WriteByte
-        - (*github.com/richardwilkes/toolbox/v2/xbytes.InsertBuffer).WriteRune
-        - (*github.com/richardwilkes/toolbox/v2/xbytes.InsertBuffer).WriteString
+        - (*github.com/richardwilkes/toolbox/v3/xterm.AnsiWriter).Write
+        - (*github.com/richardwilkes/toolbox/v3/xterm.AnsiWriter).WriteByte
+        - (*github.com/richardwilkes/toolbox/v3/xterm.AnsiWriter).WriteString
+        - (*github.com/richardwilkes/toolbox/v3/xbytes.InsertBuffer).Insert
+        - (*github.com/richardwilkes/toolbox/v3/xbytes.InsertBuffer).InsertByte
+        - (*github.com/richardwilkes/toolbox/v3/xbytes.InsertBuffer).InsertRune
+        - (*github.com/richardwilkes/toolbox/v3/xbytes.InsertBuffer).InsertString
+        - (*github.com/richardwilkes/toolbox/v3/xbytes.InsertBuffer).Write
+        - (*github.com/richardwilkes/toolbox/v3/xbytes.InsertBuffer).WriteByte
+        - (*github.com/richardwilkes/toolbox/v3/xbytes.InsertBuffer).WriteRune
+        - (*github.com/richardwilkes/toolbox/v3/xbytes.InsertBuffer).WriteString
     goconst:
       min-len: 3
       min-occurrences: 3

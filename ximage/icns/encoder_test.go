@@ -17,8 +17,8 @@ import (
 	"image/png"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/ximage/icns"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/ximage/icns"
 )
 
 // TestEncodeNRGBASubImageMatchesStandalone ensures the ARGB encoding of a sub-image, whose Stride exceeds its row width

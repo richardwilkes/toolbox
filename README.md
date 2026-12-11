@@ -1,6 +1,6 @@
 # toolbox
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/richardwilkes/toolbox/v2.svg)](https://pkg.go.dev/github.com/richardwilkes/toolbox/v2)
+[![Go Reference](https://pkg.go.dev/badge/github.com/richardwilkes/toolbox/v3.svg)](https://pkg.go.dev/github.com/richardwilkes/toolbox/v3)
 
 Toolbox for Go.
 

@@ -13,8 +13,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xterm"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xterm"
 )
 
 func TestKindOutsideValidRangeBehavesAsDumb(t *testing.T) {

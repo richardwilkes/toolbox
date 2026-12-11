@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/richardwilkes/toolbox/v2/xmath"
+	"github.com/richardwilkes/toolbox/v3/xmath"
 )
 
 // CommaInt formats the value with a comma inserted every three digits.

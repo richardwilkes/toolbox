@@ -16,7 +16,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/richardwilkes/toolbox/v2/xreflect"
+	"github.com/richardwilkes/toolbox/v3/xreflect"
 )
 
 // TestingT defines the methods Checker requires. It stands in for testing.TB, whose private method prevents it from

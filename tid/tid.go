@@ -15,8 +15,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/richardwilkes/toolbox/v2/errs"
-	"github.com/richardwilkes/toolbox/v2/xos"
+	"github.com/richardwilkes/toolbox/v3/errs"
+	"github.com/richardwilkes/toolbox/v3/xos"
 )
 
 // TID is a unique identifier similar to a v4 UUID, but shorter: a kind character followed by 96 bits of entropy, for 17

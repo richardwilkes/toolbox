@@ -14,8 +14,8 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xruntime"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xruntime"
 )
 
 // TestPtrFromUintptrHeapRoundTrip round-trips a pinned Go heap pointer through a uintptr, the pattern used when one of

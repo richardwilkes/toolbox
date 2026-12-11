@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/richardwilkes/toolbox/v2/check"
+	"github.com/richardwilkes/toolbox/v3/check"
 )
 
 // holeSize is the size of the hole the tests give a file, more than the 16 MiB up to which APFS fills a hole with zeros

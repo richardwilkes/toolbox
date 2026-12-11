@@ -23,10 +23,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/richardwilkes/toolbox/v2/errs"
-	"github.com/richardwilkes/toolbox/v2/xruntime"
-	"github.com/richardwilkes/toolbox/v2/xsync"
-	"github.com/richardwilkes/toolbox/v2/xterm"
+	"github.com/richardwilkes/toolbox/v3/errs"
+	"github.com/richardwilkes/toolbox/v3/xruntime"
+	"github.com/richardwilkes/toolbox/v3/xsync"
+	"github.com/richardwilkes/toolbox/v3/xterm"
 )
 
 var _ slog.Handler = &PrettyHandler{}

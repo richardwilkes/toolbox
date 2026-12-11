@@ -14,8 +14,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xcrc64"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xcrc64"
 )
 
 func TestBool(t *testing.T) {

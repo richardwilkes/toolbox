@@ -18,8 +18,8 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xos"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xos"
 	"golang.org/x/sys/windows"
 )
 

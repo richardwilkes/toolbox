@@ -11,7 +11,7 @@
 
 package xos
 
-import "github.com/richardwilkes/toolbox/v2/errs"
+import "github.com/richardwilkes/toolbox/v3/errs"
 
 // shellOpen is only reached on Windows.
 func shellOpen(_ string) error {

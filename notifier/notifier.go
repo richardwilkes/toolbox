@@ -15,7 +15,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/richardwilkes/toolbox/v2/xos"
+	"github.com/richardwilkes/toolbox/v3/xos"
 )
 
 // Target defines the method a target of notifications must implement. Targets are identified with ==, so the dynamic

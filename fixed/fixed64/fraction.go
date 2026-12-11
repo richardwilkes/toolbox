@@ -13,8 +13,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/richardwilkes/toolbox/v2/fixed"
-	"github.com/richardwilkes/toolbox/v2/xmath"
+	"github.com/richardwilkes/toolbox/v3/fixed"
+	"github.com/richardwilkes/toolbox/v3/xmath"
 )
 
 // Fraction holds a fractional value.

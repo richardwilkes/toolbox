@@ -12,8 +12,8 @@ package fixed_test
 import (
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/fixed"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/fixed"
 )
 
 // TestDecimalPlaces checks, for every Dx type, that Places() is as expected and that Multiplier() equals 10^Places(),

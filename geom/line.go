@@ -13,7 +13,7 @@ import (
 	"math"
 	"math/big"
 
-	"github.com/richardwilkes/toolbox/v2/xmath"
+	"github.com/richardwilkes/toolbox/v3/xmath"
 )
 
 // LineBoundsEpsilon is the minimum amount by which to expand the bounds of a line to account for floating-point

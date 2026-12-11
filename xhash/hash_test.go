@@ -14,8 +14,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xhash"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xhash"
 )
 
 func TestBool(t *testing.T) {

@@ -14,8 +14,8 @@ import (
 	"math/bits"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xrand"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xrand"
 )
 
 // cycleReader yields a fixed byte sequence, repeating it indefinitely, so tests can feed deterministic "random" bytes

@@ -17,8 +17,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/richardwilkes/toolbox/v2/xreflect"
-	"github.com/richardwilkes/toolbox/v2/xruntime"
+	"github.com/richardwilkes/toolbox/v3/xreflect"
+	"github.com/richardwilkes/toolbox/v3/xruntime"
 )
 
 var (

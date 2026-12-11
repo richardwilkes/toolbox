@@ -12,7 +12,7 @@ package xos
 import (
 	"fmt"
 
-	"github.com/richardwilkes/toolbox/v2/errs"
+	"github.com/richardwilkes/toolbox/v3/errs"
 )
 
 // PanicRecovery recovers from a panic when deferred, passing it to 'handler' as an error, or logging it if 'handler'

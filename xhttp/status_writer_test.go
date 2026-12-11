@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xhttp"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xhttp"
 )
 
 // TestStatusWriterUnwrapReachesDeadlines verifies that http.ResponseController can reach the underlying writer's

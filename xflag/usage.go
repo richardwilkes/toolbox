@@ -15,10 +15,10 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/richardwilkes/toolbox/v2/i18n"
-	"github.com/richardwilkes/toolbox/v2/xos"
-	"github.com/richardwilkes/toolbox/v2/xterm"
-	"github.com/richardwilkes/toolbox/v2/xunicode"
+	"github.com/richardwilkes/toolbox/v3/i18n"
+	"github.com/richardwilkes/toolbox/v3/xos"
+	"github.com/richardwilkes/toolbox/v3/xterm"
+	"github.com/richardwilkes/toolbox/v3/xunicode"
 )
 
 // SetUsage replaces the Usage function of flagSet with one that provides more information. A nil flagSet means

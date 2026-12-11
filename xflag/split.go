@@ -10,7 +10,7 @@
 package xflag
 
 import (
-	"github.com/richardwilkes/toolbox/v2/errs"
+	"github.com/richardwilkes/toolbox/v3/errs"
 )
 
 // SplitCommandLine splits a command line string into its component parts.

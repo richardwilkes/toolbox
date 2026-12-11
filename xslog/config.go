@@ -15,8 +15,8 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/richardwilkes/toolbox/v2/i18n"
-	"github.com/richardwilkes/toolbox/v2/xflag"
+	"github.com/richardwilkes/toolbox/v3/i18n"
+	"github.com/richardwilkes/toolbox/v3/xflag"
 )
 
 // LogFlagPriority is the priority used when adding the automatic post-parse function for the log flags.

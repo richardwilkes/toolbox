@@ -15,7 +15,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/richardwilkes/toolbox/v2/errs"
+	"github.com/richardwilkes/toolbox/v3/errs"
 )
 
 // Bounds applied by DiscardAndCloseIgnoringErrors when draining a reader before closing it, mirroring the limits

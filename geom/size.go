@@ -12,7 +12,7 @@ package geom
 import (
 	"fmt"
 
-	"github.com/richardwilkes/toolbox/v2/xmath"
+	"github.com/richardwilkes/toolbox/v3/xmath"
 )
 
 // Size defines a width and height.

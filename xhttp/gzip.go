@@ -21,7 +21,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/richardwilkes/toolbox/v2/errs"
+	"github.com/richardwilkes/toolbox/v3/errs"
 )
 
 // sniffLen is the number of leading body bytes http.DetectContentType examines.

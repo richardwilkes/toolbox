@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xterm"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xterm"
 )
 
 // TestWrapTextWrapsAtVisibleWidth relies on a non-file writer being treated as 80 columns wide, which leaves a

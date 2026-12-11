@@ -18,8 +18,8 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/richardwilkes/toolbox/v2/errs"
-	"github.com/richardwilkes/toolbox/v2/xreflect"
+	"github.com/richardwilkes/toolbox/v3/errs"
+	"github.com/richardwilkes/toolbox/v3/xreflect"
 )
 
 var (
@@ -105,7 +105,7 @@ func Exit(status int) {
 		frames := runtime.CallersFrames(pcs[:n])
 		for {
 			frame, more := frames.Next()
-			if frame.Function == "github.com/richardwilkes/toolbox/v2/xos.Exit" {
+			if frame.Function == "github.com/richardwilkes/toolbox/v3/xos.Exit" {
 				// Panic so the exit function's SafeCall reports it and the exit proceeds.
 				panic("recursive call of xos.Exit()")
 			}

@@ -14,8 +14,8 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xslog"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xslog"
 )
 
 func TestLevelValueSet(t *testing.T) {

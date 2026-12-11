@@ -21,8 +21,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xos"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xos"
 )
 
 const runMainEnv = "I18N_TEST_RUN_MAIN"
@@ -38,7 +38,7 @@ func TestMain(m *testing.M) {
 
 func TestTemplateGeneration(t *testing.T) {
 	textFile := func(text string) string {
-		return "package p\n\nimport \"github.com/richardwilkes/toolbox/v2/i18n\"\n\nvar _ = i18n.Text(" +
+		return "package p\n\nimport \"github.com/richardwilkes/toolbox/v3/i18n\"\n\nvar _ = i18n.Text(" +
 			strconv.Quote(text) + ")\n"
 	}
 	kept := textFile("Kept")
@@ -100,7 +100,7 @@ func TestTemplateGeneration(t *testing.T) {
 
 import (
 	other "example.com/other"
-	tr "github.com/richardwilkes/toolbox/v2/i18n"
+	tr "github.com/richardwilkes/toolbox/v3/i18n"
 )
 
 var (
@@ -111,7 +111,7 @@ var (
 `,
 				"pkg/b.go": `package pkg
 
-import . "github.com/richardwilkes/toolbox/v2/i18n"
+import . "github.com/richardwilkes/toolbox/v3/i18n"
 
 var _ = Text("Dot")
 `,
@@ -124,7 +124,7 @@ var _ = Text("Dot")
 			files: map[string]string{
 				"pkg/a.go": `package pkg
 
-import "github.com/richardwilkes/toolbox/v2/i18n"
+import "github.com/richardwilkes/toolbox/v3/i18n"
 
 const label = "Label"
 

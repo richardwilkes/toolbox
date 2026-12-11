@@ -18,11 +18,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/richardwilkes/toolbox/v2/errs"
-	"github.com/richardwilkes/toolbox/v2/fixed"
-	"github.com/richardwilkes/toolbox/v2/num128"
-	"github.com/richardwilkes/toolbox/v2/xmath"
-	"github.com/richardwilkes/toolbox/v2/xstrings"
+	"github.com/richardwilkes/toolbox/v3/errs"
+	"github.com/richardwilkes/toolbox/v3/fixed"
+	"github.com/richardwilkes/toolbox/v3/num128"
+	"github.com/richardwilkes/toolbox/v3/xmath"
+	"github.com/richardwilkes/toolbox/v3/xstrings"
 	"gopkg.in/yaml.v3"
 )
 

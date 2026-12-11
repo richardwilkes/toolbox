@@ -25,8 +25,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/richardwilkes/toolbox/v2/check"
-	"github.com/richardwilkes/toolbox/v2/xhttp"
+	"github.com/richardwilkes/toolbox/v3/check"
+	"github.com/richardwilkes/toolbox/v3/xhttp"
 )
 
 // recordingWriter is an http.ResponseWriter and http.Hijacker that records every status code passed to WriteHeader, so
