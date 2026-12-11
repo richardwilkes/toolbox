@@ -40,6 +40,9 @@ func TestConfig(t *testing.T) {
 		case "4":
 		case "5":
 			os.Args = append(os.Args, "-console")
+		case "6":
+			os.Args = append(os.Args, "-quiet=false")
+			c.Console = true
 		}
 		c.AddFlags()
 		xos.ExitIfErr(xflag.Parse())
@@ -97,6 +100,17 @@ func TestConfig(t *testing.T) {
 	tmpLogFile = filepath.Join(c.TempDir(), "xslog_test5")
 	cmd = exec.Command(os.Args[0], "-test.run=TestConfig")
 	cmd.Env = append(os.Environ(), "XSLOG_FLAGS_TEST=5", "XSLOG_PATH_TEST="+tmpLogFile)
+	output, err = cmd.CombinedOutput()
+	c.NoError(err)
+	c.Contains(string(output), expectedMsgFragment)
+	data, err = os.ReadFile(tmpLogFile + ".log")
+	c.NoError(err)
+	c.Contains(string(data), expectedMsgFragment)
+
+	// Case 6: console enabled, -quiet=false
+	tmpLogFile = filepath.Join(c.TempDir(), "xslog_test6")
+	cmd = exec.Command(os.Args[0], "-test.run=TestConfig")
+	cmd.Env = append(os.Environ(), "XSLOG_FLAGS_TEST=6", "XSLOG_PATH_TEST="+tmpLogFile)
 	output, err = cmd.CombinedOutput()
 	c.NoError(err)
 	c.Contains(string(output), expectedMsgFragment)

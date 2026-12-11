@@ -13,6 +13,7 @@ import (
 	"flag"
 	"log/slog"
 	"os"
+	"strconv"
 
 	"github.com/richardwilkes/toolbox/v2/i18n"
 	"github.com/richardwilkes/toolbox/v2/xflag"
@@ -35,8 +36,12 @@ func (c *Config) AddFlags() {
 	c.LogLevel.AddFlags()
 	if c.Console {
 		quietUsage := i18n.Text("Suppress the log output to the console")
-		quietFunc := func(_ string) error {
-			c.Console = false
+		quietFunc := func(value string) error {
+			quiet, err := strconv.ParseBool(value)
+			if err != nil {
+				return err
+			}
+			c.Console = !quiet
 			return nil
 		}
 		flag.BoolFunc("quiet", quietUsage, quietFunc)

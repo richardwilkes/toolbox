@@ -11,6 +11,7 @@ package xslog_test
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -66,6 +67,13 @@ func TestRotator(t *testing.T) {
 	_, err = fmt.Fprintln(r, "hello")
 	c.NoError(err)
 	c.NoError(r.Close())
+
+	// A closed writer must not reopen the file.
+	_, err = fmt.Fprintln(r, "after close")
+	c.True(errors.Is(err, os.ErrClosed), "writing after Close should fail")
+	data, err := os.ReadFile(logFiles[0] + xslog.LogFileExt)
+	c.NoError(err)
+	c.NotContains(string(data), "after close")
 }
 
 func TestRotatorPrunesStaleBackupsOnShrink(t *testing.T) {
@@ -104,6 +112,32 @@ func TestRotatorPrunesStaleBackupsOnShrink(t *testing.T) {
 			c.True(os.IsNotExist(err))
 		}
 	}
+}
+
+func TestRotatorAppendsWhenRotationFails(t *testing.T) {
+	const maxSize = 100
+	path := filepath.Join(t.TempDir(), "test")
+	c := check.New(t)
+	// A non-empty directory in the backup slot cannot be removed, so every rotation fails.
+	c.NoError(os.MkdirAll(filepath.Join(path+"-1"+xslog.LogFileExt, "blocker"), 0o755))
+	cfg := xslog.Rotator{
+		Path:       path,
+		MaxSize:    maxSize,
+		MaxBackups: 1,
+	}
+	r := cfg.NewWriteCloser()
+	c.NotNil(r)
+	var n int
+	var err error
+	for i := range maxSize {
+		n, err = fmt.Fprintln(r, i)
+	}
+	c.Equal(3, n, "the record should have been written in full")
+	c.HasError(err, "the rotation failure should have been reported")
+	c.NoError(r.Close())
+	data, err := os.ReadFile(path + xslog.LogFileExt)
+	c.NoError(err)
+	c.True(bytes.HasSuffix(data, []byte("\n98\n99\n")), "records should have been appended to the current file")
 }
 
 func TestRotatorOversizedWrite(t *testing.T) {

@@ -45,7 +45,9 @@ type Rotator struct {
 }
 
 // NewWriteCloser returns an io.WriteCloser that creates the log file on first write and rotates it when a write would
-// reach MaxSize. The receiver is normalized first; a nil receiver uses the defaults.
+// reach MaxSize. If rotation fails, Write appends to the current file anyway, returning the bytes written along with
+// the rotation error, and the next write tries the rotation again. Write after Close fails with os.ErrClosed. The
+// receiver is normalized first; a nil receiver uses the defaults.
 func (r *Rotator) NewWriteCloser() io.WriteCloser {
 	var w rotatingWriter
 	if r != nil {
@@ -89,16 +91,21 @@ func (r *Rotator) Normalize() {
 }
 
 type rotatingWriter struct {
-	file *os.File
-	cfg  Rotator
-	size int64
-	lock sync.Mutex
+	file   *os.File
+	cfg    Rotator
+	size   int64
+	lock   sync.Mutex
+	closed bool
 }
 
 // Write implements io.Writer.
 func (r *rotatingWriter) Write(b []byte) (int, error) {
 	r.lock.Lock()
 	defer r.lock.Unlock()
+	if r.closed {
+		return 0, errs.Wrap(os.ErrClosed)
+	}
+	var rotateErr error
 retry:
 	if r.file == nil {
 		if err := os.MkdirAll(filepath.Dir(r.cfg.Path), r.cfg.DirMode); err != nil {
@@ -118,24 +125,23 @@ retry:
 	}
 	// Only rotate a file that already has content. A single write >= MaxSize into an empty file must still be written;
 	// rotating would reset the size to 0 and loop forever without making progress.
-	if r.size > 0 && r.size+int64(len(b)) >= r.cfg.MaxSize {
-		if err := r.rotate(); err != nil {
-			return 0, err
-		}
+	if rotateErr == nil && r.size > 0 && r.size+int64(len(b)) >= r.cfg.MaxSize {
+		rotateErr = r.rotate()
 		goto retry
 	}
 	n, err := r.file.Write(b)
-	if err != nil {
-		err = errs.Wrap(err)
-	}
 	r.size += int64(n)
-	return n, err
+	if err != nil {
+		return n, errs.Wrap(err)
+	}
+	return n, rotateErr
 }
 
 // Close implements io.Closer.
 func (r *rotatingWriter) Close() error {
 	r.lock.Lock()
 	defer r.lock.Unlock()
+	r.closed = true
 	if r.file == nil {
 		return nil
 	}

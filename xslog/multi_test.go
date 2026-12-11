@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/richardwilkes/toolbox/v2/check"
+	"github.com/richardwilkes/toolbox/v2/errs"
 	"github.com/richardwilkes/toolbox/v2/xslog"
 )
 
@@ -50,4 +51,21 @@ func TestMultiHandler(t *testing.T) {
 	c.NoError(withGroup.Handle(ctx, record))
 
 	c.Equal(buf1.String(), buf2.String())
+
+	// A handler that reports success with a nil *errs.Error must not make the fan-out report a failure.
+	multi = xslog.NewMultiHandler(typedNilErrHandler{})
+	c.NoError(multi.Handle(ctx, slog.NewRecord(time.Now(), slog.LevelInfo, "record 4", 0)))
 }
+
+type typedNilErrHandler struct{}
+
+func (h typedNilErrHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h typedNilErrHandler) Handle(context.Context, slog.Record) error {
+	var err *errs.Error
+	return err
+}
+
+func (h typedNilErrHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h typedNilErrHandler) WithGroup(string) slog.Handler { return h }

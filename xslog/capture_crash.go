@@ -32,9 +32,6 @@ import (
 // on the same terms as the log; see RotateCrashOutput for why that happens here rather than as it is written.
 func CaptureCrashOutput(cfg Rotator) {
 	cfg.Normalize()
-	if cfg.Path == "" {
-		return
-	}
 	// Both the file and its backups are named from this base, matching how the log's rotating writer derives its own.
 	base := strings.TrimSuffix(cfg.Path, LogFileExt) + "-crash"
 	path := base + LogFileExt
@@ -66,7 +63,10 @@ func CaptureCrashOutput(cfg Rotator) {
 // the point it is written: the runtime writes the crash report directly to the file descriptor while the process is
 // dying. Rotating here is enough, since a single run can only ever append one report -- the process does not survive
 // it -- so the file can only exceed the limit between runs, which is exactly when this is called.
+//
+// cfg is normalized first, so unset fields take their defaults; its Path is not used.
 func RotateCrashOutput(base string, cfg Rotator) {
+	cfg.Normalize()
 	fi, err := os.Stat(CrashOutputPathFor(base, 0))
 	if err != nil || fi.Size() < cfg.MaxSize {
 		return

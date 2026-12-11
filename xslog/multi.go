@@ -77,7 +77,7 @@ func (h *MultiHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 //
 //nolint:gocritic // The API cannot be changed
 func (h *MultiHandler) Handle(ctx context.Context, r slog.Record) error {
-	var result error
+	var result *errs.Error
 	for _, one := range h.handlers {
 		if one.Enabled(ctx, r.Level) {
 			xos.SafeCall(func() {
@@ -87,5 +87,5 @@ func (h *MultiHandler) Handle(ctx context.Context, r slog.Record) error {
 			}, func(err error) { result = errs.Append(result, err) })
 		}
 	}
-	return result
+	return result.ErrorOrNil()
 }

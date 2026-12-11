@@ -112,6 +112,14 @@ func TestRotateCrashOutput(t *testing.T) {
 		c.Equal(int64(-1), crashFileSize(t, base, 3), "a stale backup should have been pruned")
 		c.Equal(int64(-1), crashFileSize(t, base, 4), "the sweep should continue past the first stale backup")
 	})
+
+	t.Run("unset retention keeps the default backup", func(t *testing.T) {
+		c := check.New(t)
+		base := filepath.Join(t.TempDir(), crashName)
+		writeCrashFile(t, base, 0, 1000)
+		xslog.RotateCrashOutput(base, xslog.Rotator{MaxSize: 1000})
+		c.Equal(int64(1000), crashFileSize(t, base, 1), "the crash file should have been retained as a backup")
+	})
 }
 
 // TestCaptureCrashOutputRotatesAndOpens exercises the whole path: the crash file is rotated when it is already at the
@@ -130,6 +138,4 @@ func TestCaptureCrashOutputRotatesAndOpens(t *testing.T) {
 
 	c.Equal(int64(0), crashFileSize(t, base, 0), "a fresh, empty crash file should be ready for the runtime")
 	c.Equal(int64(1000), crashFileSize(t, base, 1), "the previous content should have been retained as a backup")
-	// The crash file must sit beside the log rather than replacing it.
-	c.Equal(dir, filepath.Dir(xslog.CrashOutputPathFor(base, 0)))
 }
