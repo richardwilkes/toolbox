@@ -94,14 +94,16 @@ func TestWriteSafeFile_Success(t *testing.T) {
 func TestWriteSafeFile_WriterError(t *testing.T) {
 	c := check.New(t)
 	dir := c.TempDir()
-	names := []string{"writesafe_error.txt"}
+	names := map[string]os.FileMode{"writesafe_error.txt": 0o666}
 	if runtime.GOOS == "windows" {
-		// Creating a stream of a file that doesn't exist creates the file.
-		names = append(names, "writesafe_error_stream.txt:s")
+		// Creating a stream of a file that doesn't exist creates the file, which is read-only if the mode lacks owner
+		// write.
+		names["writesafe_error_stream.txt:s"] = 0o666
+		names["writesafe_error_read_only.txt:s"] = 0o444
 	}
 	expectedErr := errors.New("writer error")
-	for _, name := range names {
-		err := xos.WriteSafeFile(filepath.Join(dir, name), func(_ io.Writer) error {
+	for name, mode := range names {
+		err := xos.WriteSafeFileWithMode(filepath.Join(dir, name), mode, func(_ io.Writer) error {
 			return expectedErr
 		})
 		c.HasError(err, name)
@@ -113,21 +115,35 @@ func TestWriteSafeFile_WriterError(t *testing.T) {
 }
 
 // TestSafeFileCloseKeepsOthersData verifies that Close doesn't remove the file it created for a stream of it once
-// another writer has put data in that file, in its default stream or another.
+// another writer has put data in that file, in its default stream or another, and leaves it read-only if it is.
 func TestSafeFileCloseKeepsOthersData(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("only Windows has streams of a file")
 	}
 	c := check.New(t)
-	for _, other := range []string{"", ":b"} {
+	for _, tc := range []struct {
+		other string      // The stream the other writer writes to, or "" for the file's default stream.
+		mode  os.FileMode // The mode the file is created with, which the other writer leaves it with.
+	}{
+		{other: "", mode: 0o666},
+		{other: ":b", mode: 0o666},
+		{other: "", mode: 0o444},
+	} {
 		filename := filepath.Join(c.TempDir(), "new.txt")
-		f, err := xos.CreateSafeFile(filename + ":a")
+		f, err := xos.CreateSafeFileWithMode(filename+":a", tc.mode)
 		c.NoError(err)
-		c.NoError(os.WriteFile(filename+other, []byte("other"), 0o644))
+		fi, err := os.Stat(filename)
+		c.NoError(err)
+		c.NoError(os.Chmod(filename, 0o666))
+		c.NoError(os.WriteFile(filename+tc.other, []byte("other"), 0o644))
+		c.NoError(os.Chmod(filename, fi.Mode()))
 		c.NoError(f.Close())
-		data, err := os.ReadFile(filename + other)
-		c.NoError(err, "%q", other)
-		c.Equal("other", string(data), "%q", other)
+		data, err := os.ReadFile(filename + tc.other)
+		c.NoError(err, "%q %v", tc.other, tc.mode)
+		c.Equal("other", string(data), "%q %v", tc.other, tc.mode)
+		got, err := os.Stat(filename)
+		c.NoError(err)
+		c.Equal(fi.Mode(), got.Mode(), "%q %v: the file must keep its mode", tc.other, tc.mode)
 	}
 }
 
@@ -187,6 +203,28 @@ func TestWriteSafeFileWithModeSetsNewFileMode(t *testing.T) {
 				name, mode)
 		}
 	}
+}
+
+// TestCreateSafeFileErrorNamesFile verifies that a failure to create the temporary file is reported for the file asked
+// for, as os.WriteFile reports it, rather than for the temporary file's random name.
+func TestCreateSafeFileErrorNamesFile(t *testing.T) {
+	c := check.New(t)
+	dir := filepath.Join(c.TempDir(), "locked")
+	c.NoError(os.Mkdir(dir, 0o755))
+	if runtime.GOOS == "windows" {
+		denyCreating(t, dir)
+	} else {
+		if os.Geteuid() == 0 {
+			t.Skip("root creates a file whatever the permissions of its directory")
+		}
+		c.NoError(os.Chmod(dir, 0o555))
+		// Registered after c.TempDir, so it runs before the test directory is removed, which needs it.
+		t.Cleanup(func() { c.NoError(os.Chmod(dir, 0o755)) })
+	}
+	filename := filepath.Join(dir, "new.txt")
+	_, err := xos.CreateSafeFile(filename)
+	var pathErr *fs.PathError
+	c.True(errors.As(err, &pathErr) && pathErr.Path == filename, "the error must name %s: %v", filename, err)
 }
 
 func TestSafeFileCommitFailure(t *testing.T) {

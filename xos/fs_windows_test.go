@@ -207,12 +207,12 @@ func setDACL(t *testing.T, path, sddl string) {
 
 // TestSafeFilePreservesExistingWindowsMetadata verifies that committing a SafeFile over an existing file keeps what
 // describes that file on Windows besides its mode: its DACL as it is, whether protected or with ACEs inherited from its
-// directory or from one it was moved from, its hidden and system attributes, its encryption or compression, and its
-// other streams; that while written, the temporary file is encrypted or compressed as the file is, and readable by no
-// one else; and that a commit that the DACL keeps from replacing the file leaves the file as it was and nothing else
-// behind.
+// directory or from one it was moved from, its hidden, system and temporary attributes, its encryption or compression,
+// its sparseness, its extended attributes and its other streams; that while written, the temporary file is encrypted
+// or compressed, and sparse, as the file is, and readable by no one else; and that a commit that the DACL keeps from
+// replacing the file leaves the file as it was and nothing else behind.
 func TestSafeFilePreservesExistingWindowsMetadata(t *testing.T) {
-	const attrs = windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SYSTEM
+	const attrs = windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SYSTEM | windows.FILE_ATTRIBUTE_TEMPORARY
 	user, userErr := windows.GetCurrentProcessToken().GetTokenUser()
 	if userErr != nil {
 		t.Fatal(userErr)
@@ -263,6 +263,8 @@ func TestSafeFilePreservesExistingWindowsMetadata(t *testing.T) {
 			t.Logf("%s: skipped", tc.name)
 			continue
 		}
+		giveEAAndSparseness(t, filename)
+		eas := easOf(t, filename)
 		if tc.file != "" {
 			setDACL(t, filename, strings.ReplaceAll(tc.file, "{me}", me))
 		}
@@ -282,6 +284,8 @@ func TestSafeFilePreservesExistingWindowsMetadata(t *testing.T) {
 		got, err := windows.GetFileAttributes(tempName)
 		c.NoError(err)
 		c.Equal(tc.attr, got&tc.attr, "%s: the temporary file must be encrypted or compressed as the file is", tc.name)
+		c.True(got&windows.FILE_ATTRIBUTE_SPARSE_FILE != 0, "%s: the temporary file must be sparse as the file is",
+			tc.name)
 		err = f.Commit()
 		c.NoError(f.Close(), tc.name)
 		content := "replacement"
@@ -297,8 +301,11 @@ func TestSafeFilePreservesExistingWindowsMetadata(t *testing.T) {
 		c.Equal(want, daclString(t, filename), "%s: the DACL must be kept", tc.name)
 		got, err = windows.GetFileAttributes(name)
 		c.NoError(err)
-		c.Equal(uint32(attrs)|tc.attr, got&(attrs|tc.attr),
-			"%s: the hidden and system attributes, and any encryption or compression, must be kept", tc.name)
+		c.Equal(uint32(attrs)|tc.attr|windows.FILE_ATTRIBUTE_SPARSE_FILE,
+			got&(attrs|tc.attr|windows.FILE_ATTRIBUTE_SPARSE_FILE),
+			"%s: the hidden, system and temporary attributes, encryption or compression, and sparseness must be kept",
+			tc.name)
+		c.Equal(eas, easOf(t, filename), "%s: the extended attributes must be kept", tc.name)
 		data, err = os.ReadFile(filename + ":s")
 		c.NoError(err, "%s: the other stream must be kept", tc.name)
 		c.Equal("stream", string(data), tc.name)
@@ -306,6 +313,63 @@ func TestSafeFilePreservesExistingWindowsMetadata(t *testing.T) {
 		c.NoError(err)
 		c.Equal(1, len(entries), "%s: nothing else may be left behind", tc.name)
 	}
+}
+
+// giveEAAndSparseness gives the file at path the extended attribute $LXUID, as WSL gives a file it makes the uid of its
+// Linux owner, and makes it sparse.
+func giveEAAndSparseness(t *testing.T, path string) {
+	t.Helper()
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h) //nolint:errcheck // what was set is set, or has failed, by now
+	var n uint32
+	if err = windows.DeviceIoControl(h, windows.FSCTL_SET_SPARSE, nil, 0, nil, 0, &n, nil); err != nil {
+		t.Fatal(err)
+	}
+	// FILE_FULL_EA_INFORMATION, in uint32s to align it: the offset of the next, none, then flags, the length of the
+	// name and of the value, the name and a NUL, and the value, a uid of 1000.
+	const name = "$LXUID"
+	var ea [8]uint32
+	b := unsafe.Slice((*byte)(unsafe.Pointer(&ea[0])), 4*len(ea))
+	b[5], b[6] = byte(len(name)), 4
+	copy(b[8:], name+"\x00\xe8\x03\x00\x00")
+	var iosb windows.IO_STATUS_BLOCK
+	if err = windows.NtSetEaFile(h, &iosb, &b[0], uint32(9+len(name)+4)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// easOf returns the extended attributes of the file at path, as NtQueryEaFile gives them, or nil if it has none.
+func easOf(t *testing.T, path string) []byte {
+	t.Helper()
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(p, windows.FILE_READ_EA, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil,
+		windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h) //nolint:errcheck // nothing was written, so there is nothing to lose
+	// In uint64s to align the FILE_FULL_EA_INFORMATION entries, as many as a file may have on NTFS.
+	buf := make([]uint64, 1<<13)
+	var iosb windows.IO_STATUS_BLOCK
+	err = windows.NtQueryEaFile(h, &iosb, (*byte)(unsafe.Pointer(&buf[0])), uint32(8*len(buf)), false, nil, 0, nil,
+		true)
+	if errors.Is(err, windows.STATUS_NO_EAS_ON_FILE) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return unsafe.Slice((*byte)(unsafe.Pointer(&buf[0])), iosb.Information)
 }
 
 // encryptFile encrypts the file at path with EFS, or reports false, logging why, if its volume or Windows doesn't offer

@@ -10,6 +10,7 @@
 package xos
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -35,6 +36,7 @@ const (
 	removeOp                                = "remove"
 	chmodOp                                 = "chmod"
 	statOp                                  = "stat"
+	chtimesOp                               = "chtimes"
 )
 
 // isCrossDevice reports whether err is from a rename that failed because it would cross volumes.
@@ -45,22 +47,23 @@ func isCrossDevice(err error) bool {
 // absPath returns path made absolute, cleaning it as Windows does before following any symlink in it, in the \\?\ form,
 // so that a name looked up on its own keeps what Win32 removes only from the last name of a path, such as a trailing
 // space. A path already in the \\?\ or \??\ form, which Win32 passes on unchanged, isn't cleaned, but fails if it has
-// an empty element other than a trailing one, a "." or ".." element, or a "/", none of which Windows can look up.
-func absPath(path string) (string, error) {
+// an empty element other than a trailing one, a "." or ".." element, or a "/", none of which Windows can look up. It
+// returns "" for the working directory, as Windows looks up even a relative path by its absolute path, as walkPath
+// does.
+func absPath(path string) (abs, wd string, err error) {
 	if strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\??\`) {
 		elems := strings.Split(path[4:], `\`)
 		for i, e := range elems {
 			if (e == "" && i != len(elems)-1) || e == "." || e == ".." || strings.Contains(e, "/") {
-				return "", errs.Newf(`path %s has an empty, "." or ".." element, or a "/"`, path)
+				return "", "", errs.Newf(`path %s has an empty, "." or ".." element, or a "/"`, path)
 			}
 		}
-		return verbatimPath(path), nil
+		return verbatimPath(path), "", nil
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
+	if abs, err = filepath.Abs(path); err != nil {
+		return "", "", err
 	}
-	return verbatimPath(abs), nil
+	return verbatimPath(abs), "", nil
 }
 
 // readSymlink returns the target of the symlink at path in a form that symlink passes to CreateSymbolicLink for the new
@@ -183,9 +186,14 @@ func (d dirHandle) Stat(name string) (fs.FileInfo, error) {
 	return os.Stat(joinPath(d.path, name))
 }
 
-// Remove is os.Remove for name in the directory.
+// Remove is os.Remove for name in the directory, except that it removes a stream of a file as removeStream does,
+// leaving the file read-only if it is, rather than as os.Remove does, clearing that to remove the stream.
 func (d dirHandle) Remove(name string) error {
-	return os.Remove(joinPath(d.path, name))
+	path := joinPath(d.path, name)
+	if file, stream, found := cutStream(path); found && !strings.EqualFold(stream, ":$DATA") {
+		return removeStream(file, stream)
+	}
+	return os.Remove(path)
 }
 
 // Rename is os.Rename for names in the directory.
@@ -196,6 +204,35 @@ func (d dirHandle) Rename(oldname, newname string) error {
 // symlink is symlink for name in the directory.
 func (d dirHandle) symlink(target, name string, like fs.FileInfo) error {
 	return symlink(target, joinPath(d.path, name), like)
+}
+
+// keepLinkMetadata gives the symlink name in the directory, a copy of the symlink src, which fi, from os.Lstat,
+// describes, what copyStreamsAndAttributes gives it of src, then src's modification time, which giving it a stream
+// changes, leaving its owner and DACL for renameCopy to give it, as they may not let its time be set, nor it be renamed
+// or removed by name.
+func (d dirHandle) keepLinkMetadata(name, src string, fi fs.FileInfo) error {
+	from, err := openAsGranted(src, windows.FILE_READ_ATTRIBUTES, windows.FILE_READ_EA,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT)
+	if err != nil {
+		return &fs.PathError{Op: openOp, Path: src, Err: err}
+	}
+	defer windows.CloseHandle(from) //nolint:errcheck // nothing was written, so there is nothing to lose
+	path := joinPath(d.path, name)
+	h, err := openAsGranted(path, windows.FILE_WRITE_ATTRIBUTES, windows.FILE_WRITE_EA,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT)
+	if err != nil {
+		return &fs.PathError{Op: chtimesOp, Path: path, Err: err}
+	}
+	to := os.NewFile(uintptr(h), path)
+	defer to.Close() //nolint:errcheck // what was given is given, or has failed to be, by now
+	if err = copyStreamsAndAttributes(from, src, to); err != nil {
+		return err
+	}
+	mtime := windows.NsecToFiletime(fi.ModTime().UnixNano())
+	if err = windows.SetFileTime(h, nil, nil, &mtime); err != nil {
+		return &fs.PathError{Op: chtimesOp, Path: path, Err: err}
+	}
+	return nil
 }
 
 // replace is rename for names in the directory.
@@ -209,18 +246,22 @@ const privateDACL = "D:P(A;;FA;;;OW)"
 // duplicateEncryptionInfoFile creates a file with the EFS metadata of another, encrypted for whoever can decrypt that.
 var duplicateEncryptionInfoFile = windows.NewLazySystemDLL("advapi32.dll").NewProc("DuplicateEncryptionInfoFile")
 
-// createTemp creates temp in the directory, to replace target there, which replaced, from Lstat, describes, or is nil
-// if target doesn't exist, as OpenFile does with O_RDWR|O_CREATE|O_EXCL and perm, but without sharing it for reading or
-// writing. Unless temp is a stream of a file, sharing that file's DACL, encryption and compression, then if target
-// exists, temp is encrypted, for whoever can decrypt target, or compressed, as target is, and given a DACL that gives
-// only its owner access, which it reports, so that nothing written to it is readable by others, or on disk
-// unencrypted, before Commit gives it target's, or if target is gone by then, a new file's.
-func (d dirHandle) createTemp(temp, target string, perm fs.FileMode, replaced fs.FileInfo) (_ *os.File, private bool,
+// decryptFile is DecryptFileW, which decrypts a file no one has open.
+var decryptFile = windows.NewLazySystemDLL("advapi32.dll").NewProc("DecryptFileW")
+
+// createTemp creates temp in the directory, to replace, or be a copy of, the file at the path like, which likeInfo,
+// from Lstat, describes, or is nil if like doesn't exist, as OpenFile does with O_RDWR|O_CREATE|O_EXCL and perm, but
+// without sharing it for reading or writing. Unless temp is a stream of a file, sharing that file's DACL, encryption,
+// compression and sparseness, then if like exists, temp is encrypted, for whoever can decrypt like, or compressed, and
+// sparse, as like is, unless its volume can't compress it or make it sparse, and unencrypted if like is, even where its
+// directory encrypts new files, and given a DACL that gives only its owner access, which it reports, so that nothing
+// written to it is readable by others, or on disk unencrypted, before Commit or renameCopy gives it another.
+func (d dirHandle) createTemp(temp, like string, perm fs.FileMode, likeInfo fs.FileInfo) (_ *os.File, private bool,
 	err error,
 ) {
 	path := joinPath(d.path, temp)
 	if _, _, isStream := cutStream(path); isStream {
-		replaced = nil
+		likeInfo = nil
 	}
 	defer func() {
 		if err != nil {
@@ -236,46 +277,72 @@ func (d dirHandle) createTemp(temp, target string, perm fs.FileMode, replaced fs
 		attrs = windows.FILE_ATTRIBUTE_READONLY
 	}
 	sa := &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{}))}
-	var replacedAttrs uint32
-	if replaced != nil {
-		if data, ok := replaced.Sys().(*syscall.Win32FileAttributeData); ok {
-			replacedAttrs = data.FileAttributes
+	var likeAttrs uint32
+	if likeInfo != nil {
+		if data, ok := likeInfo.Sys().(*syscall.Win32FileAttributeData); ok {
+			likeAttrs = data.FileAttributes
 		}
 		if sa.SecurityDescriptor, err = windows.SecurityDescriptorFromString(privateDACL); err != nil {
 			return nil, false, err
 		}
 	}
 	disposition := uint32(windows.CREATE_NEW)
-	if replacedAttrs&windows.FILE_ATTRIBUTE_ENCRYPTED != 0 {
-		if err = duplicateEncryption(joinPath(d.path, target), path, attrs, sa); err != nil {
+	if likeAttrs&windows.FILE_ATTRIBUTE_ENCRYPTED != 0 {
+		if err = duplicateEncryption(like, path, attrs, sa); err != nil {
 			return nil, false, err
 		}
 		disposition = windows.OPEN_EXISTING
 	}
 	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, sa, disposition,
 		attrs|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err == nil && disposition == windows.OPEN_EXISTING {
+		h, err = checkPrivate(h)
+	}
 	if err != nil {
 		if disposition == windows.OPEN_EXISTING {
 			_ = os.Remove(path) //nolint:errcheck // no need to report this error, too
 		}
 		return nil, false, err
 	}
-	f := os.NewFile(uintptr(h), path)
-	if replaced != nil {
-		err = setCompressed(h, replacedAttrs&windows.FILE_ATTRIBUTE_COMPRESSED != 0)
-		// A volume without ACLs ignores the DACL.
-		var flags uint32
-		if err == nil {
-			err = windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, nil, 0)
+	if likeInfo != nil && likeAttrs&windows.FILE_ATTRIBUTE_ENCRYPTED == 0 {
+		if h, err = decryptCreated(h, p); err != nil {
+			_ = os.Remove(path) //nolint:errcheck // no need to report this error, too
+			return nil, false, err
 		}
-		if err != nil {
+	}
+	f := os.NewFile(uintptr(h), path)
+	if likeInfo != nil {
+		var flags uint32
+		if flags, err = compressLike(h, likeAttrs); err != nil {
 			_ = f.Close()       //nolint:errcheck // no need to report this error, too
 			_ = os.Remove(path) //nolint:errcheck // no need to report this error, too
 			return nil, false, err
 		}
+		// A volume without ACLs ignores the DACL.
 		private = flags&windows.FILE_PERSISTENT_ACLS != 0
 	}
 	return f, private, nil
+}
+
+// compressLike compresses the file h is open on, with read and write access, or decompresses it, as attrs, the
+// attributes of another file, show that file to be, and makes it sparse if that file is, unless its volume can't, and
+// returns the flags of its volume.
+func compressLike(h windows.Handle, attrs uint32) (flags uint32, err error) {
+	if err = windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, nil, 0); err != nil {
+		return 0, err
+	}
+	if flags&windows.FILE_FILE_COMPRESSION != 0 {
+		if err = setCompressed(h, attrs&windows.FILE_ATTRIBUTE_COMPRESSED != 0); err != nil {
+			return 0, err
+		}
+	}
+	if flags&windows.FILE_SUPPORTS_SPARSE_FILES != 0 && attrs&windows.FILE_ATTRIBUTE_SPARSE_FILE != 0 {
+		var n uint32
+		if err = windows.DeviceIoControl(h, windows.FSCTL_SET_SPARSE, nil, 0, nil, 0, &n, nil); err != nil {
+			return 0, err
+		}
+	}
+	return flags, nil
 }
 
 // duplicateEncryption creates the file to, with attrs and sa, encrypted for whoever can decrypt the file from.
@@ -301,6 +368,92 @@ func duplicateEncryption(from, to string, attrs uint32, sa *windows.SecurityAttr
 	return nil
 }
 
+// decryptCreated returns h, open with GENERIC_READ and GENERIC_WRITE access and no sharing on the file just created at
+// p with privateDACL, unless its directory encrypted it, as one that encrypts new files does, for the process's user
+// alone, in which case it closes h, decrypts the file, as only one no one has open can be, and opens it again as h was,
+// checked by checkPrivate.
+func decryptCreated(h windows.Handle, p *uint16) (windows.Handle, error) {
+	var d windows.ByHandleFileInformation
+	err := windows.GetFileInformationByHandle(h, &d)
+	if err == nil && d.FileAttributes&windows.FILE_ATTRIBUTE_ENCRYPTED == 0 {
+		return h, nil
+	}
+	_ = windows.CloseHandle(h) //nolint:errcheck // nothing was written to it
+	if err != nil {
+		return windows.InvalidHandle, err
+	}
+	if err = decryptFile.Find(); err != nil {
+		return windows.InvalidHandle, err
+	}
+	if r, _, callErr := decryptFile.Call(uintptr(unsafe.Pointer(p)), 0); r == 0 {
+		return windows.InvalidHandle, callErr
+	}
+	if h, err = windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT, 0); err != nil {
+		return windows.InvalidHandle, err
+	}
+	return checkPrivate(h)
+}
+
+// checkPrivate returns h, open on a file the process created with privateDACL, then closed and opened again by name,
+// unless its volume keeps ACLs and the DACL of the file h is open on differs in its ACEs from privateDACL, as another
+// user able to remove files from its directory may have put one of their own in its place meanwhile, in which case it
+// closes h and fails. A file with only privateDACL's ACEs gives access to no one without its owner among their SIDs,
+// which the process, having opened it, has. A volume without ACLs, whose files any user can open, has no DACL to check.
+func checkPrivate(h windows.Handle) (windows.Handle, error) {
+	var flags uint32
+	err := windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, nil, 0)
+	if err == nil && flags&windows.FILE_PERSISTENT_ACLS != 0 {
+		var private bool
+		if private, err = hasACEs(h, privateDACL); err == nil && !private {
+			err = errors.New("replaced by another file")
+		}
+	}
+	if err != nil {
+		_ = windows.CloseHandle(h) //nolint:errcheck // nothing was written to it
+		return windows.InvalidHandle, err
+	}
+	return h, nil
+}
+
+// hasACEs reports whether the DACL of the file h is open on has the ACEs of the DACL sddl gives, and no others.
+func hasACEs(h windows.Handle, sddl string) (bool, error) {
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return false, err
+	}
+	want, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return false, err
+	}
+	haveACL, _, err := sd.DACL()
+	if err != nil {
+		return false, err
+	}
+	wantACL, _, err := want.DACL()
+	if err != nil {
+		return false, err
+	}
+	// A NULL DACL, which gives everyone access.
+	if haveACL == nil || haveACL.AceCount != wantACL.AceCount {
+		return false, nil
+	}
+	for i := range uint32(wantACL.AceCount) {
+		var have, wantACE *windows.ACCESS_ALLOWED_ACE
+		if err = windows.GetAce(haveACL, i, &have); err != nil {
+			return false, err
+		}
+		if err = windows.GetAce(wantACL, i, &wantACE); err != nil {
+			return false, err
+		}
+		if !bytes.Equal(unsafe.Slice((*byte)(unsafe.Pointer(have)), have.Header.AceSize),
+			unsafe.Slice((*byte)(unsafe.Pointer(wantACE)), wantACE.Header.AceSize)) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // setCompressed compresses the file h is open on, with read and write access, or decompresses it, unless it is already
 // as asked, as a new file is as its directory is, or is encrypted, which excludes compression.
 func setCompressed(h windows.Handle, compressed bool) error {
@@ -321,8 +474,8 @@ func setCompressed(h windows.Handle, compressed bool) error {
 		uint32(unsafe.Sizeof(format)), nil, 0, &n, nil)
 }
 
-// newFileSecurity returns the owner and DACL that a new file in the directory dir, a path ending in a separator, gets,
-// from one it creates there and removes again.
+// newFileSecurity returns the owner and DACL that a new file in the directory dir, a path ending in a separator, or a
+// drive or "" for a working directory, gets, from one it creates there and removes again.
 func newFileSecurity(dir string) (*windows.SECURITY_DESCRIPTOR, error) {
 	path := dir + "safe" + rand.Text()
 	p, err := windows.UTF16PtrFromString(fixLongPath(path))
@@ -452,11 +605,11 @@ func renameStream(path, stream string) (err error) {
 		uint32(unsafe.Sizeof(info)))
 }
 
-// removeIfEmpty removes the file at path if it is empty: not a directory or link, with no data in its default stream
-// and no other stream. It is checked through a handle that keeps anyone else from writing to its default stream, and
-// checked again once marked for deletion through it, which keeps anyone else from opening it, so nothing can be put in
-// it between the check and its removal. A file that isn't empty, or that someone else has open for writing or without
-// sharing deletion, is left in place, which isn't an error.
+// removeIfEmpty removes the file at path, even if it is read-only, if it is empty: not a directory or link, with no
+// data in its default stream and no other stream. It is checked through a handle that keeps anyone else from writing to
+// its default stream, and checked again once marked for deletion through it, which keeps anyone else from opening it,
+// so nothing can be put in it between the check and its removal. A file that isn't empty, or that someone else has open
+// for writing or without sharing deletion, is left in place, which isn't an error.
 func removeIfEmpty(path string) (err error) {
 	defer func() {
 		if err != nil {
@@ -467,9 +620,17 @@ func removeIfEmpty(path string) (err error) {
 	if err != nil {
 		return err
 	}
-	h, err := windows.CreateFile(p, windows.DELETE|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
-		windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	// FILE_WRITE_ATTRIBUTES lets removeByHandle remove a read-only file where setDispositionInfoEx fails, so it is
+	// asked for too, as far as it is granted.
+	const access = windows.DELETE | windows.FILE_READ_ATTRIBUTES | windows.SYNCHRONIZE
+	var h windows.Handle
+	for _, extra := range [...]uint32{windows.FILE_WRITE_ATTRIBUTES, 0} {
+		h, err = windows.CreateFile(p, access|extra, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING,
+			windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+		if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			break
+		}
+	}
 	if err != nil {
 		if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 			return nil
@@ -483,11 +644,17 @@ func removeIfEmpty(path string) (err error) {
 	if err != nil || !empty {
 		return err
 	}
-	if err = setDeletePending(h, true); err != nil {
+	var attrs uint32
+	if attrs, err = removeByHandle(h); err != nil {
 		return err
 	}
 	if empty, err = isEmptyFile(h); err != nil || !empty {
-		if undoErr := setDeletePending(h, false); undoErr != nil && err == nil {
+		undoErr := setDeletePending(h, false)
+		// Only if removeByHandle cleared the read-only attribute, which h may lack the access to set.
+		if undoErr == nil && attrs != 0 {
+			undoErr = setAttributes(h, attrs)
+		}
+		if undoErr != nil && err == nil {
 			err = undoErr
 		}
 	}
@@ -526,55 +693,191 @@ func isEmptyFile(h windows.Handle) (bool, error) {
 	return err == nil && info.next == 0 && windows.UTF16ToString(info.name[:]) == "::$DATA", err
 }
 
-// keptAttributes are the attributes of a file that keepMetadata gives the file replacing it.
-const keptAttributes = windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SYSTEM |
-	windows.FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+// sameOwner reports false for both, as Windows gives an fs.FileInfo no owner or group, nor a setuid or setgid bit for
+// them to matter to.
+func sameOwner(_, _ fs.FileInfo) (owner, group bool) {
+	return false, false
+}
 
-// keepMetadata gives the temporary file the alternate data streams and the hidden, system and not-content-indexed
-// attributes of the file it is to replace, if that exists and isn't a stream of a file, which is replaced within the
-// file. Of the rest of what describes that file, createTemp gave the temporary file its encryption and compression,
-// keepMode gives it its mode, and replaceFile, renaming it onto that file, its DACL and owner.
+// limitGroup returns mode, as Windows gives a file no group permission bits.
+func limitGroup(_ *os.File, _ fs.FileInfo, _, _, mode fs.FileMode) (fs.FileMode, error) {
+	return mode, nil
+}
+
+// aclGroup returns 0o7 for both, as Windows gives a file no group.
+func aclGroup(*os.File) (group, named fs.FileMode, err error) {
+	return 0o7, 0o7, nil
+}
+
+// keptAttributes are the attributes of a file that copyStreamsAndAttributes gives another. The archive attribute isn't
+// one, as NTFS sets it on a file that is renamed, as on a new one.
+const keptAttributes = windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SYSTEM |
+	windows.FILE_ATTRIBUTE_NOT_CONTENT_INDEXED | windows.FILE_ATTRIBUTE_TEMPORARY
+
+// keepMetadata gives the temporary file what storeLike and copyStreamsAndAttributes give it of the file it is to
+// replace, if that exists and isn't a stream of a file, which is replaced within the file, and keeps what describes
+// that file, or stream, in found, for keepMode, which gives the temporary file its mode. Of the rest of what describes
+// it, replaceFile, renaming the temporary file onto it, gives it its DACL and owner.
 func (f *SafeFile) keepMetadata() error {
-	target, temp := joinPath(f.dir.path, f.target), joinPath(f.dir.path, f.temp)
+	target := joinPath(f.dir.path, f.target)
 	if _, _, isStream := cutStream(target); isStream {
+		if fi, err := f.dir.Stat(f.target); err == nil {
+			f.found = fi
+		}
 		return nil
 	}
-	p, err := windows.UTF16PtrFromString(fixLongPath(target))
-	if err != nil {
-		return &fs.PathError{Op: openOp, Path: target, Err: err}
-	}
-	h, err := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	h, err := openAsGranted(target, windows.FILE_READ_ATTRIBUTES, windows.FILE_READ_EA, 0)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		return &fs.PathError{Op: openOp, Path: target, Err: err}
 	}
-	defer windows.CloseHandle(h) //nolint:errcheck // nothing was written, so there is nothing to lose
-	var flags uint32
-	if err = windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, nil, 0); err != nil {
-		return &fs.PathError{Op: statOp, Path: target, Err: err}
+	file := os.NewFile(uintptr(h), target)
+	defer file.Close() //nolint:errcheck // nothing was written, so there is nothing to lose
+	fi, err := file.Stat()
+	if err != nil {
+		return err
 	}
-	if flags&windows.FILE_NAMED_STREAMS != 0 {
-		if err = copyStreams(h, target, temp); err != nil {
-			return err
-		}
+	// Before the streams are copied, as storeLike may replace the temporary file.
+	if err = f.storeLike(target, fi); err != nil {
+		return err
 	}
+	if err = copyStreamsAndAttributes(h, target, f.File); err != nil {
+		return err
+	}
+	f.found = fi
+	return nil
+}
+
+// storeLike gives the temporary file the compression and sparseness createTemp gives one for the file at target, which
+// fi describes, as that may have been created or replaced since the temporary file was, and if either file is
+// encrypted, replaces the temporary file with a copy of it that createTemp creates, encrypted as that file now is, if
+// at all, for whoever can decrypt it now.
+func (f *SafeFile) storeLike(target string, fi fs.FileInfo) (err error) {
+	var attrs uint32
+	if data, ok := fi.Sys().(*syscall.Win32FileAttributeData); ok {
+		attrs = data.FileAttributes
+	}
+	h := windows.Handle(f.Fd())
 	var d windows.ByHandleFileInformation
 	if err = windows.GetFileInformationByHandle(h, &d); err != nil {
-		return &fs.PathError{Op: statOp, Path: target, Err: err}
+		return &fs.PathError{Op: statOp, Path: f.Name(), Err: err}
+	}
+	if (attrs|d.FileAttributes)&windows.FILE_ATTRIBUTE_ENCRYPTED == 0 {
+		if _, err = compressLike(h, attrs); err != nil {
+			return &fs.PathError{Op: chmodOp, Path: f.Name(), Err: err}
+		}
+		return nil
+	}
+	temp := filepath.Join(filepath.Dir(f.temp), "safe"+rand.Text())
+	to, private, err := f.dir.createTemp(temp, target, 0o600, fi)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = to.Close()         //nolint:errcheck // no need to report this error, too
+			_ = f.dir.Remove(temp) //nolint:errcheck // no need to report this error, too
+		}
+	}()
+	// Sparse if the temporary file is, too, so that its holes are kept.
+	if err = makeSparseLike(to, f.File); err != nil {
+		return err
+	}
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if err = copyData(to, f.File); err != nil {
+		return err
+	}
+	if err = f.File.Close(); err != nil {
+		return err
+	}
+	if err = f.dir.Remove(f.temp); err != nil {
+		return err
+	}
+	f.File, f.temp, f.private = to, temp, private
+	return nil
+}
+
+// findTarget is keepMetadata, for a file to replace created since keepMetadata found none, which the temporary file is
+// then given what keepMetadata gives of it, as well as its mode.
+func (f *SafeFile) findTarget() error {
+	return errs.Wrap(f.keepMetadata())
+}
+
+// openAsGranted opens the file at path, shared with all, with flags and access, and extra too, if it is granted, as for
+// FILE_READ_EA or FILE_WRITE_EA, which only a file with extended attributes needs.
+func openAsGranted(path string, access, extra, flags uint32) (windows.Handle, error) {
+	p, err := windows.UTF16PtrFromString(fixLongPath(path))
+	if err != nil {
+		return 0, err
+	}
+	var h windows.Handle
+	for _, extra = range [...]uint32{extra, 0} {
+		if h, err = windows.CreateFile(p, access|extra,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+			windows.FILE_FLAG_BACKUP_SEMANTICS|flags, 0); !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			break
+		}
+	}
+	return h, err
+}
+
+// copyMetadata gives the file to what copyStreamsAndAttributes gives it of the file from, leaving its DACL and owner
+// for renameCopy to give it, as they may not let the copy's times be set, nor the copy be renamed or removed by name.
+func copyMetadata(from, to *os.File) error {
+	return copyStreamsAndAttributes(windows.Handle(from.Fd()), from.Name(), to)
+}
+
+// copyStreamsAndAttributes gives the file to the alternate data streams and extended attributes of the file h is open
+// on, at path, each unless the volume of either has none, and the attributes of it in keptAttributes. Either file may
+// be a symlink, open as itself, whose own are copied.
+func copyStreamsAndAttributes(h windows.Handle, path string, to *os.File) error {
+	temp := to.Name()
+	var flags, toFlags uint32
+	if err := windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, nil, 0); err != nil {
+		return &fs.PathError{Op: statOp, Path: path, Err: err}
+	}
+	if err := windows.GetVolumeInformationByHandle(windows.Handle(to.Fd()), nil, 0, nil, nil, &toFlags, nil,
+		0); err != nil {
+		return &fs.PathError{Op: statOp, Path: temp, Err: err}
 	}
 	tp, err := windows.UTF16PtrFromString(fixLongPath(temp))
 	if err != nil {
 		return &fs.PathError{Op: chmodOp, Path: temp, Err: err}
 	}
+	var readOnly uint32
+	if flags&toFlags&windows.FILE_NAMED_STREAMS != 0 {
+		// No stream of a read-only file can be created, so to is made writable until given its attributes below.
+		var attrs uint32
+		if attrs, err = windows.GetFileAttributes(tp); err != nil {
+			return &fs.PathError{Op: chmodOp, Path: temp, Err: err}
+		}
+		if readOnly = attrs & windows.FILE_ATTRIBUTE_READONLY; readOnly != 0 {
+			if err = windows.SetFileAttributes(tp, attrs&^readOnly); err != nil {
+				return &fs.PathError{Op: chmodOp, Path: temp, Err: err}
+			}
+		}
+		if err = copyStreams(h, path, temp); err != nil {
+			return err
+		}
+	}
+	if flags&toFlags&windows.FILE_SUPPORTS_EXTENDED_ATTRIBUTES != 0 {
+		if err = copyEAs(h, path, to); err != nil {
+			return err
+		}
+	}
+	var d windows.ByHandleFileInformation
+	if err = windows.GetFileInformationByHandle(h, &d); err != nil {
+		return &fs.PathError{Op: statOp, Path: path, Err: err}
+	}
 	attrs, err := windows.GetFileAttributes(tp)
 	if err != nil {
 		return &fs.PathError{Op: chmodOp, Path: temp, Err: err}
 	}
-	if kept := attrs&^keptAttributes | d.FileAttributes&keptAttributes; kept != attrs {
+	if kept := (attrs|readOnly)&^keptAttributes | d.FileAttributes&keptAttributes; kept != attrs {
 		if err = windows.SetFileAttributes(tp, kept); err != nil {
 			return &fs.PathError{Op: chmodOp, Path: temp, Err: err}
 		}
@@ -582,7 +885,51 @@ func (f *SafeFile) keepMetadata() error {
 	return nil
 }
 
-// copyStreams copies the alternate data streams of the file target, which h is open on, to the file temp.
+// copyEAs gives the file to the extended attributes of the file h is open on, at path, which h needs FILE_READ_EA
+// access to read if there are any.
+func copyEAs(h windows.Handle, path string, to *os.File) error {
+	// FILE_EA_INFORMATION, the size of the FILE_FULL_EA_INFORMATION entries NtQueryEaFile gives.
+	var size uint32
+	var iosb windows.IO_STATUS_BLOCK
+	if err := windows.NtQueryInformationFile(h, &iosb, (*byte)(unsafe.Pointer(&size)), uint32(unsafe.Sizeof(size)),
+		windows.FileEaInformation); err != nil {
+		return &fs.PathError{Op: statOp, Path: path, Err: ntErrno(err)}
+	}
+	if size == 0 {
+		return nil
+	}
+	// The entries, in uint32s to align them, as many as it takes to hold them all, should more be added meanwhile.
+	buf := make([]uint32, (size+3)/4)
+	for {
+		err := windows.NtQueryEaFile(h, &iosb, (*byte)(unsafe.Pointer(&buf[0])), uint32(4*len(buf)), false, nil, 0,
+			nil, true)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, windows.STATUS_NO_EAS_ON_FILE) {
+			return nil
+		}
+		if !errors.Is(err, windows.STATUS_BUFFER_OVERFLOW) && !errors.Is(err, windows.STATUS_BUFFER_TOO_SMALL) {
+			return &fs.PathError{Op: statOp, Path: path, Err: ntErrno(err)}
+		}
+		buf = make([]uint32, 2*len(buf))
+	}
+	n := uint32(iosb.Information)
+	if err := windows.NtSetEaFile(windows.Handle(to.Fd()), &iosb, (*byte)(unsafe.Pointer(&buf[0])), n); err != nil {
+		return &fs.PathError{Op: chmodOp, Path: to.Name(), Err: ntErrno(err)}
+	}
+	return nil
+}
+
+// ntErrno returns err, if an NTSTATUS, as the Win32 error it stands for.
+func ntErrno(err error) error {
+	if status, ok := errors.AsType[windows.NTStatus](err); ok {
+		return status.Errno()
+	}
+	return err
+}
+
+// copyStreams copies the alternate data streams of the file h is open on, at target, to the file temp.
 func copyStreams(h windows.Handle, target, temp string) error {
 	// FILE_STREAM_INFO entries, which hold 64-bit sizes, in uint64s to align them, as many as it takes to hold them all.
 	buf := make([]uint64, 64)
@@ -609,7 +956,7 @@ func copyStreams(h windows.Handle, target, temp string) error {
 		name := windows.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(&b[i+24])), size/2))
 		if name != "::$DATA" && len(name) > len(":$DATA") &&
 			strings.EqualFold(name[len(name)-len(":$DATA"):], ":$DATA") {
-			if err := copyFile(target+name, temp+name); err != nil {
+			if err := copyStream(h, target, name, temp+name); err != nil {
 				return err
 			}
 		}
@@ -621,17 +968,28 @@ func copyStreams(h windows.Handle, target, temp string) error {
 	}
 }
 
-// copyFile copies the file from to a new file to, syncing it.
-func copyFile(from, to string) (err error) {
-	f, err := os.Open(from)
+// copyStream copies the stream name, such as ":s:$DATA", of the file h is open on, at path, to a new file to, syncing
+// it. It opens the stream through h, as path with name added may lead elsewhere: from a path such as "a", to a drive,
+// or from one ending in a dot or space, which Win32 strips only from the end of a path, to another file.
+func copyStream(h windows.Handle, path, name, to string) (err error) {
+	s, err := openStream(h, name)
 	if err != nil {
-		return err
+		return &fs.PathError{Op: openOp, Path: path + name, Err: err}
 	}
+	f := os.NewFile(uintptr(s), path+name)
 	defer f.Close() //nolint:errcheck // nothing was written, so there is nothing to lose
-	t, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	p, err := windows.UTF16PtrFromString(fixLongPath(to))
 	if err != nil {
-		return err
+		return &fs.PathError{Op: openOp, Path: to, Err: err}
 	}
+	// As os.OpenFile creates it with O_EXCL, but without reparse processing, so that if to is a stream of a symlink, it
+	// is the symlink's own.
+	th, err := windows.CreateFile(p, windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil,
+		windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return &fs.PathError{Op: openOp, Path: to, Err: err}
+	}
+	t := os.NewFile(uintptr(th), to)
 	defer func() {
 		if closeErr := t.Close(); closeErr != nil && err == nil {
 			err = closeErr
@@ -643,35 +1001,40 @@ func copyFile(from, to string) (err error) {
 	return t.Sync()
 }
 
+// openStream opens the stream name, such as ":s:$DATA", of the file h is open on, for reading, as os.Open does, but
+// without reparse processing, so that if h is open on a symlink itself, the stream is the symlink's own.
+func openStream(h windows.Handle, name string) (windows.Handle, error) {
+	n, err := windows.NewNTUnicodeString(name)
+	if err != nil {
+		return 0, err
+	}
+	// Relative to a file, rather than a directory, a name picks a stream of it.
+	oa := windows.OBJECT_ATTRIBUTES{RootDirectory: h, ObjectName: n, Attributes: windows.OBJ_CASE_INSENSITIVE}
+	oa.Length = uint32(unsafe.Sizeof(oa))
+	var s windows.Handle
+	var iosb windows.IO_STATUS_BLOCK
+	if err = windows.NtCreateFile(&s, windows.GENERIC_READ|windows.SYNCHRONIZE, &oa, &iosb, nil, 0,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_OPEN,
+		windows.FILE_NON_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT, 0,
+		0); err != nil {
+		if status, ok := errors.AsType[windows.NTStatus](err); ok {
+			err = status.Errno()
+		}
+		return 0, err
+	}
+	return s, nil
+}
+
 // replaceFile is os.Rename, except that if to is a file on a volume with ACLs, from is first given its DACL as it is,
 // inherited ACEs and all, and its owner, unless Windows doesn't let from be given that owner, or if to doesn't exist
-// and private, as from has a DACL giving only its owner access, the owner and DACL a new file there gets. As that DACL
-// may not let from be renamed or removed, from is renamed through a handle opened before it is given the DACL, and
-// removed through it if giving it the DACL or renaming it fails.
-func replaceFile(from, to string, private bool) (err error) {
-	p, err := windows.UTF16PtrFromString(fixLongPath(to))
-	if err != nil {
-		return &fs.PathError{Op: openOp, Path: to, Err: err}
-	}
-	h, err := windows.CreateFile(p, windows.READ_CONTROL,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	var sd *windows.SECURITY_DESCRIPTOR
+// and private, as from has a DACL giving only its owner access, the owner and DACL a new file there gets, either as
+// renameWithSecurity gives them.
+func replaceFile(from, to string, private bool) error {
+	sd, err := securityOf(to)
 	switch {
 	case err == nil:
-		var flags uint32
-		if err = windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, nil, 0); err == nil &&
-			flags&windows.FILE_PERSISTENT_ACLS != 0 {
-			sd, err = windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT,
-				windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
-		}
-		// Closed before the rename, which fails while to is open.
-		windows.CloseHandle(h) //nolint:errcheck // nothing was written, so there is nothing to lose
-		if err != nil {
-			return &fs.PathError{Op: statOp, Path: to, Err: err}
-		}
 	case !errors.Is(err, fs.ErrNotExist):
-		return &fs.PathError{Op: openOp, Path: to, Err: err}
+		return err
 	case private:
 		if sd, err = newFileSecurity(to[:strings.LastIndexByte(to, '\\')+1]); err != nil {
 			return err
@@ -680,33 +1043,101 @@ func replaceFile(from, to string, private bool) (err error) {
 	if sd == nil {
 		return os.Rename(from, to)
 	}
-	if p, err = windows.UTF16PtrFromString(fixLongPath(from)); err != nil {
+	return renameWithSecurity(from, to, sd)
+}
+
+// securityOf returns the owner and DACL of the file at path, or nil if its volume has no ACLs. The file isn't left
+// open, as a rename onto it would then fail.
+func securityOf(path string) (*windows.SECURITY_DESCRIPTOR, error) {
+	p, err := windows.UTF16PtrFromString(fixLongPath(path))
+	if err != nil {
+		return nil, &fs.PathError{Op: openOp, Path: path, Err: err}
+	}
+	h, err := windows.CreateFile(p, windows.READ_CONTROL,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, &fs.PathError{Op: openOp, Path: path, Err: err}
+	}
+	defer windows.CloseHandle(h) //nolint:errcheck // nothing was written, so there is nothing to lose
+	var flags uint32
+	var sd *windows.SECURITY_DESCRIPTOR
+	if err = windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, nil, 0); err == nil &&
+		flags&windows.FILE_PERSISTENT_ACLS != 0 {
+		sd, err = windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT,
+			windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	}
+	if err != nil {
+		return nil, &fs.PathError{Op: statOp, Path: path, Err: err}
+	}
+	return sd, nil
+}
+
+// renameWithSecurity renames from to to, replacing any file there, giving from first, if its volume has ACLs, the DACL
+// in sd as it is, and the owner in sd, unless Windows doesn't let from be given that owner. As that DACL may not let
+// from be renamed or removed, from is renamed through a handle opened before it is given the DACL, and removed through
+// it if giving it the DACL or renaming it fails.
+func renameWithSecurity(from, to string, sd *windows.SECURITY_DESCRIPTOR) (err error) {
+	p, err := windows.UTF16PtrFromString(fixLongPath(from))
+	if err != nil {
 		return &fs.PathError{Op: openOp, Path: from, Err: err}
 	}
+	// WRITE_OWNER lets from be given the owner, and attrAccess lets removeByHandle remove it even if it is read-only, so
+	// they are asked for too, as far as they are granted.
 	const access = windows.DELETE | windows.WRITE_DAC
+	const attrAccess = windows.FILE_READ_ATTRIBUTES | windows.FILE_WRITE_ATTRIBUTES
 	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE)
-	h, err = windows.CreateFile(p, access|windows.WRITE_OWNER, share, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	canOwn := err == nil
-	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-		h, err = windows.CreateFile(p, access, share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	var h windows.Handle
+	var extra uint32
+	for _, extra = range [...]uint32{windows.WRITE_OWNER | attrAccess, attrAccess, windows.WRITE_OWNER, 0} {
+		if h, err = windows.CreateFile(p, access|extra, share, nil, windows.OPEN_EXISTING,
+			windows.FILE_FLAG_OPEN_REPARSE_POINT, 0); !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			break
+		}
 	}
 	if err != nil {
 		return &fs.PathError{Op: openOp, Path: from, Err: err}
 	}
+	canOwn := extra&windows.WRITE_OWNER != 0
 	defer windows.CloseHandle(h) //nolint:errcheck // the rename is done, or has failed, by now
 	defer func() {
 		if err != nil {
-			_ = removeByHandle(h) //nolint:errcheck // no need to report this error, too
+			_, _ = removeByHandle(h) //nolint:errcheck // no need to report this error, too
 		}
 	}()
-	if err = keepSecurity(h, sd, canOwn); err != nil {
-		return &fs.PathError{Op: chmodOp, Path: from, Err: err}
+	var flags uint32
+	if err = windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, nil, 0); err != nil {
+		return &fs.PathError{Op: statOp, Path: from, Err: err}
+	}
+	if flags&windows.FILE_PERSISTENT_ACLS != 0 {
+		if err = keepSecurity(h, sd, canOwn); err != nil {
+			return &fs.PathError{Op: chmodOp, Path: from, Err: err}
+		}
 	}
 	if err = renameByHandle(h, to); err != nil {
 		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
 	}
 	return nil
+}
+
+// renameCopy renames tmp onto name in the directory, giving tmp first, as renameWithSecurity does, the DACL and owner
+// of the file or symlink like, which tmp is a copy of, or if like's volume has no ACLs but tmp's has, those a new file
+// in the directory gets, in place of the DACL tmp has, which for a file createTemp made gives only its owner access.
+func (d dirHandle) renameCopy(tmp, name, like string) error {
+	from := joinPath(d.path, tmp)
+	sd, err := securityOf(like)
+	if err == nil && sd == nil {
+		if sd, err = securityOf(from); err == nil && sd != nil {
+			sd, err = newFileSecurity(d.path)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if sd == nil {
+		return d.Rename(tmp, name)
+	}
+	return renameWithSecurity(from, joinPath(d.path, name), sd)
 }
 
 // keepSecurity gives the file h is open on, with WRITE_DAC access, the DACL in sd as it is, and if canOwn, as h also
@@ -757,16 +1188,52 @@ func renameByHandle(h windows.Handle, path string) error {
 	return windows.SetFileInformationByHandle(h, windows.FileRenameInfo, (*byte)(unsafe.Pointer(info)), uint32(size))
 }
 
-// removeByHandle marks the file h is open on, with DELETE access, to be deleted once all its handles are closed, even if
-// it is read-only.
-func removeByHandle(h windows.Handle) error {
-	// FILE_DISPOSITION_INFO_EX, its flags, which Windows before 10 1809 doesn't take, nor do some file systems.
-	flags := uint32(windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE)
-	if windows.SetFileInformationByHandle(h, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flags)),
-		uint32(unsafe.Sizeof(flags))) == nil {
-		return nil
+// removeByHandle marks the file h is open on, with DELETE access, to be deleted once all its handles are closed, even
+// if it is read-only, which, where setDispositionInfoEx fails, needs h to have FILE_READ_ATTRIBUTES and
+// FILE_WRITE_ATTRIBUTES access too, to clear that attribute first. If it does, it returns the attributes the file had,
+// to restore should the file be unmarked, or else 0.
+func removeByHandle(h windows.Handle) (attrs uint32, err error) {
+	const flags = windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE
+	if setDispositionInfoEx(h, flags) == nil {
+		return 0, nil
 	}
-	return setDeletePending(h, true)
+	// FILE_DISPOSITION_INFO can't mark a read-only file, so that attribute is cleared first, then restored if the file
+	// still can't be marked.
+	var d windows.ByHandleFileInformation
+	if windows.GetFileInformationByHandle(h, &d) != nil || d.FileAttributes&windows.FILE_ATTRIBUTE_READONLY == 0 {
+		return 0, setDeletePending(h, true)
+	}
+	if err = setAttributes(h, d.FileAttributes&^windows.FILE_ATTRIBUTE_READONLY); err != nil {
+		return 0, err
+	}
+	if err = setDeletePending(h, true); err != nil {
+		_ = setAttributes(h, d.FileAttributes) //nolint:errcheck // best-effort restore; err is what matters
+		return 0, err
+	}
+	return d.FileAttributes, nil
+}
+
+// setAttributes gives the file h is open on, with FILE_WRITE_ATTRIBUTES access, the attributes attrs.
+func setAttributes(h windows.Handle, attrs uint32) error {
+	// FILE_BASIC_INFO, whose times, left 0, are left as they are, as are its attributes if 0.
+	var info struct {
+		times      [4]int64
+		attributes uint32
+		_          uint32
+	}
+	info.attributes = attrs
+	if attrs == 0 {
+		info.attributes = windows.FILE_ATTRIBUTE_NORMAL
+	}
+	return windows.SetFileInformationByHandle(h, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info)))
+}
+
+// setDispositionInfoEx gives the file h is open on FILE_DISPOSITION_INFO_EX, its flags, which Windows before 10 1809
+// doesn't take, nor do some file systems. It is a variable so that tests can have it fail as they do.
+var setDispositionInfoEx = func(h windows.Handle, flags uint32) error {
+	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flags)),
+		uint32(unsafe.Sizeof(flags)))
 }
 
 // setDeletePending marks the file h is open on to be deleted once all its handles are closed, which keeps it from being
@@ -774,6 +1241,54 @@ func removeByHandle(h windows.Handle) error {
 func setDeletePending(h windows.Handle, pending bool) error {
 	// FILE_DISPOSITION_INFO, a BOOLEAN.
 	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, (*byte)(unsafe.Pointer(&pending)), 1)
+}
+
+// nextData returns where the first range of the file f at or after off and before size that may hold data, as
+// FSCTL_QUERY_ALLOCATED_RANGES finds it, starts and ends, or size for both if there is none, or off and size if f's
+// file system can't tell, leaving f's offset where it is.
+func nextData(f *os.File, off, size int64) (start, end int64, err error) {
+	// FILE_ALLOCATED_RANGE_BUFFERs: an offset and a length.
+	query := [2]int64{off, size - off}
+	var found [2]int64
+	var n uint32
+	err = windows.DeviceIoControl(windows.Handle(f.Fd()), windows.FSCTL_QUERY_ALLOCATED_RANGES,
+		(*byte)(unsafe.Pointer(&query[0])), uint32(unsafe.Sizeof(query)), (*byte)(unsafe.Pointer(&found[0])),
+		uint32(unsafe.Sizeof(found)), &n, nil)
+	switch {
+	case (err == nil || errors.Is(err, windows.ERROR_MORE_DATA)) && n >= uint32(unsafe.Sizeof(found)):
+		return max(found[0], off), min(found[0]+found[1], size), nil
+	case err == nil:
+		return size, size, nil
+	case errors.Is(err, windows.ERROR_INVALID_FUNCTION) || errors.Is(err, windows.ERROR_NOT_SUPPORTED):
+		return off, size, nil
+	default:
+		return 0, 0, &fs.PathError{Op: "read", Path: f.Name(), Err: err}
+	}
+}
+
+// makeSparseLike makes the file to, open for writing, sparse if the file from is, unless to's volume can't make it so,
+// so that copyData can leave holes in it.
+func makeSparseLike(to, from *os.File) error {
+	var d windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(from.Fd()), &d); err != nil {
+		return &fs.PathError{Op: statOp, Path: from.Name(), Err: err}
+	}
+	if d.FileAttributes&windows.FILE_ATTRIBUTE_SPARSE_FILE == 0 {
+		return nil
+	}
+	h := windows.Handle(to.Fd())
+	var flags uint32
+	if err := windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, nil, 0); err != nil {
+		return &fs.PathError{Op: statOp, Path: to.Name(), Err: err}
+	}
+	if flags&windows.FILE_SUPPORTS_SPARSE_FILES == 0 {
+		return nil
+	}
+	var n uint32
+	if err := windows.DeviceIoControl(h, windows.FSCTL_SET_SPARSE, nil, 0, nil, 0, &n, nil); err != nil {
+		return &fs.PathError{Op: chmodOp, Path: to.Name(), Err: err}
+	}
+	return nil
 }
 
 // isJunction reports whether path, which fi, from Lstat, describes, is a junction or another link that is a directory,
@@ -910,6 +1425,11 @@ func tooManyLinks(path string) bool {
 		return false
 	}
 	return errors.Is(err, windows.ERROR_CANT_RESOLVE_FILENAME)
+}
+
+// isTooLong returns false, as Windows looks up even a relative path by its absolute path, as walkPath does.
+func isTooLong(string, error) bool {
+	return false
 }
 
 // readLink returns the target of the symlink or junction at path, which fi describes, as Windows follows it, and

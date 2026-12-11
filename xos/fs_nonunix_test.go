@@ -25,3 +25,6 @@ func limitFileSize(t *testing.T, _ int64, _ func()) {
 	t.Helper()
 	t.Skip("only Unix has a file size limit to set")
 }
+
+// setUmask does nothing, as only Unix has a umask.
+func setUmask(*testing.T, int) {}

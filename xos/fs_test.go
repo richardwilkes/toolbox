@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -96,6 +97,18 @@ func TestMoveFile(t *testing.T) {
 	c.NoError(xos.MoveFile(srcFile, srcFile))
 	c.True(xos.FileExists(srcFile))
 
+	// A name differing only in case, which on a file system that ignores case names the same file, is given to it.
+	caseFile := filepath.Join(tmpDir, "case.txt")
+	c.NoError(os.WriteFile(caseFile, []byte("case"), 0o644))
+	c.NoError(xos.MoveFile(caseFile, filepath.Join(tmpDir, "CASE.txt")))
+	entries, err := os.ReadDir(tmpDir)
+	c.NoError(err)
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	c.True(slices.Contains(names, "CASE.txt") && !slices.Contains(names, "case.txt"), "names: %v", names)
+
 	// Moving a file onto another of its streams, which share its file ID, fails, as rename can't, rather than doing
 	// nothing.
 	if runtime.GOOS == xos.WindowsOS {
@@ -127,6 +140,10 @@ func TestMoveFile(t *testing.T) {
 		content, err = os.ReadFile(dstFile)
 		c.NoError(err)
 		c.Equal("existing", string(content))
+
+		// Nor are any missing parent directories of dst it creates left behind.
+		c.HasError(xos.MoveFile(srcFile, filepath.Join(tmpDir, "new-parent", "sub", "dest.txt")))
+		c.False(xos.IsDir(filepath.Join(tmpDir, "new-parent")), "the parent directories created must be removed")
 
 		// A source that can't be removed after a cross-device copy has its copy removed. Only exercised where /dev/shm
 		// or /tmp is on another filesystem; otherwise, the rename fails as above.
@@ -363,6 +380,29 @@ func TestCopy(t *testing.T) {
 		c.HasError(xos.Copy(os.DevNull, filepath.Join(tmpDir, "devnull")))
 	}
 
+	// A file whose size isn't that of what reading it gives, as in /proc and /sys, or that can't seek, whatever its size,
+	// as in debugfs and efivarfs, is copied as reading it gives.
+	if runtime.GOOS == xos.LinuxOS {
+		for _, src := range []string{
+			"/proc/version",
+			"/sys/devices/system/cpu/possible",
+			"/sys/kernel/debug/fault_around_bytes",
+			"/sys/firmware/efi/efivars/BootCurrent-8be4df61-93ca-11d2-aa0d-00e098032b8c",
+		} {
+			want, readErr := os.ReadFile(src)
+			if errors.Is(readErr, fs.ErrNotExist) || errors.Is(readErr, fs.ErrPermission) {
+				continue // as its file system isn't mounted, or, as for debugfs, the process isn't root
+			}
+			c.NoError(readErr)
+			dstFile = filepath.Join(tmpDir, filepath.Base(src))
+			c.NoError(xos.Copy(src, dstFile), src)
+			copiedContent, err = os.ReadFile(dstFile)
+			c.NoError(err)
+			c.Equal(string(want), string(copiedContent), src)
+		}
+	}
+
+	setUmask(t, 0o022) // which leaves a new file the mode asked for, but for group and others' write
 	srcFile = filepath.Join(tmpDir, "src-no-write.txt")
 	dstFile = filepath.Join(tmpDir, "dst-no-write.txt")
 	c.NoError(os.WriteFile(srcFile, content, 0o444))
@@ -374,16 +414,6 @@ func TestCopy(t *testing.T) {
 	fi, err = os.Stat(dstFile)
 	c.NoError(err)
 	c.Equal(fs.FileMode(0o444), fi.Mode())
-
-	// The copy's mode is given the file holding an existing stream it replaces, as it is the file holding a new one.
-	if runtime.GOOS == xos.WindowsOS {
-		dstFile = filepath.Join(tmpDir, "dst-stream.txt")
-		c.NoError(os.WriteFile(dstFile+":s", []byte("stream"), 0o644))
-		c.NoError(xos.Copy(srcFile, dstFile+":s"))
-		fi, err = os.Stat(dstFile)
-		c.NoError(err)
-		c.Equal(fs.FileMode(0o444), fi.Mode())
-	}
 
 	// A special file, such as a device or FIFO, is neither replaced as the destination, nor given the copy's mode.
 	if runtime.GOOS != xos.WindowsOS {
@@ -408,6 +438,7 @@ func TestCopyWithMaskClearingOwnerWrite(t *testing.T) {
 		t.Skip("root bypasses permission checks, so the masked-copy scenario cannot be exercised")
 	}
 	c := check.New(t)
+	setUmask(t, 0o022) // which leaves the copies the modes asked for, as the source tree has no group or other write
 
 	// Build a small source tree and normalize its modes so the assertions are deterministic regardless of umask.
 	srcDir := filepath.Join(t.TempDir(), "src")
@@ -493,9 +524,11 @@ func TestFailedCopyLeavesDestination(t *testing.T) {
 		for _, dst := range []struct {
 			name     string
 			link     string // If not "", the destination is a symlink to this.
+			parent   string // If not "", the destination is in this directory, missing, beneath another one.
 			existing bool   // Whether what the destination leads to exists.
 		}{
 			{name: "missing destination"},
+			{name: "missing destination in missing directories", parent: "sub"},
 			{name: "existing destination", existing: true},
 			{name: "symlink", link: "target.txt", existing: true},
 			{name: "dangling symlink", link: "target.txt"},
@@ -506,6 +539,9 @@ func TestFailedCopyLeavesDestination(t *testing.T) {
 				src := filepath.Join(dir, "src.txt")
 				c.NoError(os.WriteFile(src, []byte("payload"), 0o644))
 				dstFile := filepath.Join(dir, "dst.txt")
+				if dst.parent != "" {
+					dstFile = filepath.Join(dir, "missing", dst.parent, "dst.txt")
+				}
 				target := dstFile
 				if dst.link != "" {
 					symlinkOrSkip(t, dst.link, dstFile)
@@ -528,6 +564,9 @@ func TestFailedCopyLeavesDestination(t *testing.T) {
 				} else {
 					c.True(errors.Is(err, fs.ErrNotExist), "nothing may be created, not %d bytes: %v", len(content),
 						err)
+				}
+				if dst.parent != "" {
+					c.False(xos.IsDir(filepath.Join(dir, "missing")), "no directory may be created")
 				}
 			})
 		}
@@ -580,6 +619,24 @@ func TestCopySymlinkReplacesDestinationAndCreatesParents(t *testing.T) {
 		c.Equal("target.txt/../behind-file", got)
 	}
 
+	// Destination is a file the source doesn't lead to, as the OS fails to resolve it at a directory it can't search.
+	if runtime.GOOS != xos.WindowsOS && os.Geteuid() != 0 { // root searches a directory whatever its permissions
+		unsearchable := filepath.Join(tmpDir, "unsearchable")
+		c.NoError(os.Mkdir(unsearchable, 0o755))
+		c.NoError(os.WriteFile(filepath.Join(unsearchable, "x"), nil, 0o644))
+		unsearchableLink := filepath.Join(tmpDir, "unsearchable-link")
+		c.NoError(os.Symlink(filepath.Join("unsearchable", "x"), unsearchableLink))
+		beyondFile := filepath.Join(tmpDir, "beyond-file")
+		c.NoError(os.WriteFile(beyondFile, []byte("existing"), 0o644))
+		c.NoError(os.Chmod(unsearchable, 0))
+		// Registered after t.TempDir, so it runs before tmpDir is removed, which needs it.
+		t.Cleanup(func() { c.NoError(os.Chmod(unsearchable, 0o755)) })
+		c.NoError(xos.Copy(unsearchableLink, beyondFile))
+		got, err = os.Readlink(beyondFile)
+		c.NoError(err)
+		c.Equal(filepath.Join("unsearchable", "x"), got)
+	}
+
 	// Destination is an empty directory named with a trailing separator, where no link can be created.
 	emptyDir := filepath.Join(tmpDir, "empty-dir")
 	c.NoError(os.Mkdir(emptyDir, 0o755))
@@ -587,6 +644,11 @@ func TestCopySymlinkReplacesDestinationAndCreatesParents(t *testing.T) {
 	entries, err := os.ReadDir(emptyDir)
 	c.NoError(err, "the destination must be left in place")
 	c.Equal(0, len(entries), "the destination must be left as it was")
+
+	// Destination is in missing directories, named with a trailing separator, where no link can be created, which
+	// leaves none of the directories created for it.
+	c.HasError(xos.Copy(srcLink, filepath.Join(tmpDir, "missing", "sub")+string(filepath.Separator)))
+	c.False(xos.IsDir(filepath.Join(tmpDir, "missing")), "the parent directories created must be removed")
 
 	// Destination is a file that can be removed, in a directory where no link can be created, which the test sets up
 	// only on Windows.
@@ -793,6 +855,130 @@ func TestCopySymlinkLeadsWhereSymlinkDoes(t *testing.T) {
 				wantInfo, wantErr := os.Stat(filepath.Join(dir, filepath.FromSlash(tc.want)))
 				c.NoError(wantErr)
 				c.True(statErr == nil && os.SameFile(fi, wantInfo), "%s must lead to %s", one, tc.want)
+			}
+		})
+	}
+}
+
+// TestCopyChecksFailWhenPathsCannotBeLookedUp verifies that Copy refuses to copy a directory or symlink when it can't
+// look up what it checks to keep from copying it into itself, rather than taking what it can't look up to not be there,
+// as for relative paths through symlinks to where the path from the working directory is longer than the OS takes, but
+// not when that is beneath something that isn't there.
+func TestCopyChecksFailWhenPathsCannotBeLookedUp(t *testing.T) {
+	if runtime.GOOS == xos.WindowsOS {
+		t.Skip("Windows has no limit on the length of a path for os to work within")
+	}
+	c := check.New(t)
+	c.Chdir(c.TempDir())
+	// "in" leads to dir, in which "link" can be looked up from the working directory, but not "source", where it leads,
+	// nor "chain1". It leads there a name at a time, through a symlink "in" in each directory on the way, leading to the
+	// next one's or, from the last, to dir, so that no symlink target is long, as XFS takes none of 1024 bytes or more,
+	// and macOS fails a path that would be too long with a symlink's target in place of its name. That is 21 symlinks on
+	// Linux, of the 40 it follows.
+	dir := longPath(maxPathLen(t) - len("/link"))
+	c.NoError(os.MkdirAll(dir, 0o755))
+	names := strings.Split(dir, string(filepath.Separator))
+	from := "."
+	for i, name := range names {
+		target := name
+		if i < len(names)-1 {
+			target = filepath.Join(name, "in")
+		}
+		c.NoError(os.Symlink(target, filepath.Join(from, "in")))
+		from = filepath.Join(from, name)
+	}
+	c.NoError(os.Mkdir(filepath.Join("in", "source"), 0o755))
+	c.NoError(os.Symlink("source", filepath.Join("in", "link")))
+	c.HasError(xos.Copy(filepath.Join("in", "source"), filepath.Join("in", "link", "sub")))
+	c.False(xos.IsDir(filepath.Join("in", "source", "sub")), "a directory must not be copied into itself")
+
+	// Nothing need be looked up beneath "new", which isn't there, so it doesn't matter that "sub" can't be.
+	c.NoError(xos.Copy(filepath.Join("in", "source"), filepath.Join("in", "new", "sub")))
+	c.True(xos.IsDir(filepath.Join("in", "new", "sub")), "the directory must be copied")
+
+	c.NoError(os.WriteFile(filepath.Join("in", "target.txt"), nil, 0o644))
+	c.NoError(os.Symlink("target.txt", filepath.Join("in", "chain2")))
+	c.NoError(os.Symlink("chain2", filepath.Join("in", "chain1")))
+	c.HasError(xos.Copy(filepath.Join("in", "chain1"), filepath.Join("in", "chain2")))
+	target, err := os.Readlink(filepath.Join("in", "chain2"))
+	c.NoError(err)
+	c.Equal("target.txt", target, "a symlink must not be replaced by a copy of one that resolves through it")
+}
+
+// TestCopyLooksUpRelativePathsFromWorkingDirectory verifies that Copy's checks look up a relative path as the OS does,
+// from the working directory, through ".." for what is above it, rather than through the working directory's
+// ancestors, which may not be searchable, or by its path, which may be longer than the OS takes, and take it to pass
+// through the working directory and what a ".." leads to, so that Copy still refuses to copy a directory into itself,
+// or a symlink onto one it resolves through, but copies a directory beside itself. If the working directory can't be
+// found, as when its path is longer than the OS takes and a directory above it can't be read, the checks fail.
+func TestCopyLooksUpRelativePathsFromWorkingDirectory(t *testing.T) {
+	if runtime.GOOS == xos.WindowsOS {
+		t.Skip("Windows looks up even a relative path by its absolute path")
+	}
+	for _, tc := range []struct {
+		name   string
+		long   bool // Whether the working directory's path is longer than the OS takes.
+		locked bool // Whether a directory above the working directory's parent can't be searched or read.
+	}{
+		{name: "beneath a directory that can't be searched", locked: true},
+		{name: "with a path longer than the OS takes", long: true},
+		{name: "with a path longer than the OS takes beneath a directory that can't be read", long: true, locked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.locked && os.Geteuid() == 0 {
+				t.Skip("root searches and reads a directory whatever its permissions")
+			}
+			c := check.New(t)
+			locked := filepath.Join(c.TempDir(), "locked")
+			if tc.long {
+				// Entered a name at a time, as the OS takes no path to it.
+				c.NoError(os.Mkdir(locked, 0o755))
+				c.Chdir(locked)
+				wd := filepath.Join(longPath(maxPathLen(t)), "parent", "wd")
+				for name := range strings.SplitSeq(wd, string(filepath.Separator)) {
+					c.NoError(os.Mkdir(name, 0o755))
+					c.Chdir(name)
+				}
+			} else {
+				wd := filepath.Join(locked, "parent", "wd")
+				c.NoError(os.MkdirAll(wd, 0o755))
+				c.Chdir(wd)
+			}
+			if tc.locked {
+				c.NoError(os.Chmod(locked, 0))
+				// Registered after c.TempDir, so it runs before the test directory is removed, which needs it.
+				t.Cleanup(func() { c.NoError(os.Chmod(locked, 0o755)) })
+			}
+
+			// The working directory is empty, so it would be removed for the symlink.
+			c.NoError(os.Symlink("target.txt", filepath.Join("..", "link.txt")))
+			c.HasError(xos.Copy(filepath.Join("..", "link.txt"), filepath.Join("..", "wd")))
+			c.True(xos.IsDir(filepath.Join("..", "wd")),
+				"the working directory, which the symlink resolves through, must be kept")
+
+			c.HasError(xos.Copy("..", "copy"))
+			c.False(xos.IsDir("copy"), "a directory must not be copied into itself")
+			if tc.long && tc.locked {
+				return // without the working directory, Copy can check no relative path, so it copies nothing by one
+			}
+
+			// Beside the working directory, and in it.
+			for _, dir := range []string{"..", "."} {
+				c.NoError(os.Mkdir(filepath.Join(dir, "source"), 0o755))
+				c.NoError(os.Symlink("source", filepath.Join(dir, "link")))
+				c.NoError(os.WriteFile(filepath.Join(dir, "target.txt"), nil, 0o644))
+				c.NoError(os.Symlink("target.txt", filepath.Join(dir, "chain2")))
+				c.NoError(os.Symlink("chain2", filepath.Join(dir, "chain1")))
+				c.HasError(xos.Copy(filepath.Join(dir, "source"), filepath.Join(dir, "link", "sub")), dir)
+				c.False(xos.IsDir(filepath.Join(dir, "source", "sub")),
+					"%s: a directory must not be copied into itself", dir)
+				c.HasError(xos.Copy(filepath.Join(dir, "chain1"), filepath.Join(dir, "chain2")), dir)
+				target, err := os.Readlink(filepath.Join(dir, "chain2"))
+				c.NoError(err, dir)
+				c.Equal("target.txt", target,
+					"%s: a symlink must not be replaced by a copy of one that resolves through it", dir)
+				c.NoError(xos.Copy(filepath.Join(dir, "source"), filepath.Join(dir, "beside")), dir)
+				c.True(xos.IsDir(filepath.Join(dir, "beside")), "%s: a directory must be copied beside itself", dir)
 			}
 		})
 	}

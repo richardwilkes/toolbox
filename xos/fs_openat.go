@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -205,8 +206,45 @@ func (d dirHandle) symlink(target, name string, _ fs.FileInfo) error {
 	return nil
 }
 
+// keepLinkMetadata gives the symlink name in the directory, a copy of the symlink src, which fi, from os.Lstat,
+// describes, src's modification time, unless its file system can't set it, what keepLinkXattrs gives it of src, src's
+// owner and group, as far as the OS lets it, and what keepLinkMode gives it.
+func (d dirHandle) keepLinkMetadata(name, src string, fi fs.FileInfo) error {
+	// UTIME_OMIT, which leaves the access time as it is, as copyFileTo does.
+	omit := int64(-2)
+	if runtime.GOOS == LinuxOS {
+		omit = 1<<30 - 2
+	}
+	ts := []unix.Timespec{{Nsec: omit}, unix.NsecToTimespec(fi.ModTime().UnixNano())}
+	if err := d.do(name, func(dirfd int, name string) error {
+		return unix.UtimesNanoAt(dirfd, name, ts, unix.AT_SYMLINK_NOFOLLOW)
+	}); err != nil && !errors.Is(err, unix.ENOTSUP) && !errors.Is(err, unix.EOPNOTSUPP) {
+		return &fs.PathError{Op: "chtimes", Path: joinPath(d.path, name), Err: err}
+	}
+	if err := keepLinkXattrs(d, name, src); err != nil {
+		return err
+	}
+	want, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	if err := chownAsAllowed(int(want.Uid), int(want.Gid), func(uid, gid int) error {
+		if err := d.do(name, func(dirfd int, name string) error {
+			return unix.Fchownat(dirfd, name, uid, gid, unix.AT_SYMLINK_NOFOLLOW)
+		}); err != nil {
+			return &fs.PathError{Op: "lchown", Path: joinPath(d.path, name), Err: err}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	// Last, as a chown may clear the setuid and setgid bits, and the mode may deny the access keepLinkXattrs needs.
+	return keepLinkMode(d, name, fi)
+}
+
 // createTemp is OpenFile for temp with O_RDWR|O_CREATE|O_EXCL and perm, and reports false, as only on Windows does a
-// temporary file need more to keep its data private than the mode, or anything of the file it is to replace.
+// temporary file need more to keep its data private than the mode, or anything of the file it is to replace or be a
+// copy of.
 func (d dirHandle) createTemp(temp, _ string, perm fs.FileMode, _ fs.FileInfo) (*os.File, bool, error) {
 	f, err := d.OpenFile(temp, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
 	return f, false, err
@@ -216,6 +254,12 @@ func (d dirHandle) createTemp(temp, _ string, perm fs.FileMode, _ fs.FileInfo) (
 // only on Windows can createTemp report it.
 func (d dirHandle) replace(from, to string, _ bool) error {
 	return d.Rename(from, to)
+}
+
+// renameCopy is Rename, as copyMetadata, or for a symlink keepLinkMetadata, has given the copy what it keeps of the
+// file it is a copy of, which only on Windows is given as the copy is renamed.
+func (d dirHandle) renameCopy(tmp, name, _ string) error {
+	return d.Rename(tmp, name)
 }
 
 // fileStat is the fs.FileInfo of a file in a dirHandle, as os gives it.

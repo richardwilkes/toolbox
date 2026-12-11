@@ -15,7 +15,10 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -25,7 +28,7 @@ import (
 )
 
 // TestSafeFilePreservesExistingPOSIXMetadata verifies that committing a SafeFile over an existing file keeps its owner
-// and group, as far as the process may give them, and its extended attributes.
+// and group, as far as the process may give them, its extended attributes, and on macOS its ACL.
 func TestSafeFilePreservesExistingPOSIXMetadata(t *testing.T) {
 	c := check.New(t)
 	filename := filepath.Join(c.TempDir(), "keep.txt")
@@ -68,7 +71,12 @@ func TestSafeFilePreservesExistingPOSIXMetadata(t *testing.T) {
 	if !errors.Is(xattrErr, unix.ENOTSUP) && !errors.Is(xattrErr, unix.EOPNOTSUPP) {
 		c.NoError(xattrErr)
 	}
-	if uid == createdUID && gid == createdGID && xattrErr != nil {
+	var acl string
+	if runtime.GOOS == xos.MacOS {
+		c.NoError(exec.Command("/bin/chmod", "+a", "user:nobody deny read", filename).Run())
+		acl = aclOf(t, filename)
+	}
+	if uid == createdUID && gid == createdGID && xattrErr != nil && acl == "" {
 		t.Skip("the file could be given neither another owner or group nor an extended attribute")
 	}
 	c.NoError(xos.WriteSafeFile(filename, func(w io.Writer) error {
@@ -87,4 +95,21 @@ func TestSafeFilePreservesExistingPOSIXMetadata(t *testing.T) {
 		c.NoError(getErr, "the extended attribute must be kept")
 		c.Equal("kept", string(value[:max(n, 0)]))
 	}
+	c.Equal(acl, aclOf(t, filename), "the ACL must be kept")
+}
+
+// aclOf returns the entries of the ACL of path, as ls lists them on macOS, by GUID, as it may fail to look up a name,
+// or "" elsewhere or if it has none.
+func aclOf(t *testing.T, path string) string {
+	t.Helper()
+	if runtime.GOOS != xos.MacOS {
+		return ""
+	}
+	out, err := exec.Command("/bin/ls", "-lend", path).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// After the line describing the file.
+	_, entries, _ := strings.Cut(string(out), "\n")
+	return entries
 }

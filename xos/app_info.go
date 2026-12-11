@@ -37,8 +37,10 @@ var (
 	// License 2.0", not the full license text.
 	License string
 	// AppVersion holds the application's version. If not set explicitly, it is the main module's version (without a
-	// leading 'v'), or "0.0" if that is unavailable. The module version is only available in binaries built with
-	// `go install <package>@<version>`.
+	// leading 'v', or the "+dirty" suffix of a modified checkout, which VCSModified tells instead), or "0.0" if that is
+	// unavailable, or is the pseudo-version of a commit with no tagged version before it, which tells only the commit's
+	// time and revision. The module version is available in binaries built with `go install <package>@<version>`, or
+	// since Go 1.24, with `go build` in a VCS checkout, which gives a pseudo-version for a commit that isn't tagged.
 	AppVersion string
 	// VCSName holds the name of the version control system, from the "vcs" build setting.
 	VCSName string
@@ -72,8 +74,8 @@ func init() {
 	VCSModified = false
 	var vcsTime time.Time
 	if info, ok := debug.ReadBuildInfo(); ok {
-		if AppVersion == "" && info.Main.Version != "(devel)" {
-			AppVersion = strings.TrimLeft(info.Main.Version, "v")
+		if AppVersion == "" {
+			AppVersion = moduleVersion(info.Main.Version)
 		}
 		for _, setting := range info.Settings {
 			switch setting.Key {
@@ -108,6 +110,26 @@ func init() {
 	if CopyrightEndYear == "" {
 		CopyrightEndYear = year
 	}
+}
+
+// moduleVersion returns version, the main module's version, as AppVersion takes it, or "" if it has none.
+func moduleVersion(version string) string {
+	// Without the suffix go build adds for a modified checkout, which VCSModified tells instead.
+	version = strings.TrimSuffix(strings.TrimLeft(version, "v"), "+dirty")
+	if version == "(devel)" || isBasePseudoVersion(version) {
+		return ""
+	}
+	return version
+}
+
+// isBasePseudoVersion reports whether version, without its leading 'v', is the pseudo-version of a commit with no
+// tagged version before it, "X.0.0-yyyymmddhhmmss-abcdefabcdef", as go build gives an untagged checkout.
+func isBasePseudoVersion(version string) bool {
+	major, rest, ok := strings.Cut(version, ".0.0-")
+	timestamp, revision, _ := strings.Cut(rest, "-")
+	digits := func(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
+	return ok && digits(major) && len(timestamp) == 14 && digits(timestamp) && revision != "" &&
+		strings.Trim(revision, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") == ""
 }
 
 // ShortAppVersion returns AppVersion, with a trailing '~' if VCSModified is true.
