@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/richardwilkes/toolbox/v2/check"
@@ -38,6 +39,26 @@ func TestLocalization(t *testing.T) {
 	delete(langMap, "de_dn")
 	Language = "de"
 	c.Equal("1", Text("a"))
+	// A POSIX modifier or BCP 47 script is dropped to reach the language_region level.
+	langMap["sr_rs"] = map[string]string{"a": "3"}
+	defer delete(langMap, "sr_rs")
+	Language = "sr_RS@latin"
+	c.Equal("3", Text("a"))
+	Language = "sr-Latn-RS"
+	c.Equal("3", Text("a"))
+	// The language with the modifier is tried before the language_region without it.
+	langMap["sr@latin"] = map[string]string{"a": "4"}
+	defer delete(langMap, "sr@latin")
+	Language = "sr_RS@latin"
+	c.Equal("4", Text("a"))
+	// An empty language name matches nothing, not even a file named ".i18n".
+	langMap[""] = map[string]string{"a": "5"}
+	defer delete(langMap, "")
+	savedLanguages := Languages
+	defer func() { Languages = savedLanguages }()
+	Language = "xx"
+	Languages = []string{""}
+	c.Equal("a", Text("a"))
 }
 
 func TestEmptyTranslation(t *testing.T) {
@@ -97,6 +118,104 @@ func TestTextWithArgs(t *testing.T) {
 	c.Equal("Bonjour Rich!", Text("Hello %s!", "Rich"))
 }
 
+func TestLoad(t *testing.T) {
+	var logBuf bytes.Buffer
+	restore := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(restore)
+	savedDir := Dir
+	defer func() { Dir = savedDir }()
+
+	type file struct {
+		name    string
+		content string
+		isDir   bool
+	}
+	long := strings.Repeat("x", 70_000)
+	for _, tc := range []struct {
+		name  string
+		lang  string
+		want  map[string]string
+		log   string
+		files []file
+	}{
+		{
+			name:  "line longer than 64 KiB",
+			files: []file{{name: "long.i18n", content: "k:\"long\"\nv:\"" + long + "\"\nk:\"after\"\nv:\"later\"\n"}},
+			lang:  "long",
+			want:  map[string]string{"long": long, "after": "later"},
+		},
+		{
+			name:  "read error",
+			files: []file{{name: "unreadable.i18n", isDir: true}},
+			lang:  "unreadable",
+			want:  map[string]string{},
+			log:   "i18n: unable to read",
+		},
+		{
+			name:  "byte order mark",
+			files: []file{{name: "bom.i18n", content: "\ufeffk:\"first\"\nv:\"premier\"\n"}},
+			lang:  "bom",
+			want:  map[string]string{"first": "premier"},
+		},
+		{
+			name:  "key lines separated by other lines",
+			files: []file{{name: "separated.i18n", content: "k:\"Key\"\nv:\"bad\" extra\n\nk:\"Good\"\nv:\"Gut\"\n"}},
+			lang:  "separated",
+			want:  map[string]string{"Good": "Gut"},
+			log:   "i18n: ignoring key with missing value",
+		},
+		{
+			name:  "value lines separated by other lines",
+			files: []file{{name: "gap.i18n", content: "k:\"a\"\nv:\"1\"\n\nv:\"2\"\n"}},
+			lang:  "gap",
+			want:  map[string]string{"a": "1"},
+			log:   "i18n: ignoring value with no previous key",
+		},
+		{
+			name: "entries with an invalid line",
+			files: []file{{name: "invalid.i18n", content: "k:\"a\"\nv:\"1\"\nv:\"bad\" x\nv:\"3\"\n\n" +
+				"k:\"b\"\nk:\"bad\" x\nk:\"c\"\nv:\"4\"\n\n" +
+				"k:\"bad\" x\nk:\"d\"\nv:\"5\"\n\n" +
+				"k:\"ok\"\nv:\"fine\"\n"}},
+			lang: "invalid",
+			want: map[string]string{"ok": "fine"},
+			log:  "i18n: ignoring key with invalid line",
+		},
+		{
+			name: "files for the same language",
+			files: []file{
+				{name: "pt-BR.i18n", content: "k:\"a\"\nv:\"1\"\nk:\"b\"\nv:\"2\"\n"},
+				{name: "pt_BR.i18n", content: "k:\"b\"\nv:\"3\"\nk:\"c\"\nv:\"4\"\n"},
+			},
+			lang: "pt_br",
+			want: map[string]string{"a": "1", "b": "2", "c": "4"},
+			log:  "i18n: ignoring duplicate key",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := check.New(t)
+			logBuf.Reset()
+			Dir = t.TempDir()
+			for _, f := range tc.files {
+				if f.isDir {
+					c.NoError(os.Mkdir(filepath.Join(Dir, f.name), 0o700))
+				} else {
+					c.NoError(os.WriteFile(filepath.Join(Dir, f.name), []byte(f.content), 0o600))
+				}
+				load(f.name)
+			}
+			defer delete(langMap, tc.lang)
+			c.Equal(tc.want, langMap[tc.lang])
+			if tc.log == "" {
+				c.Equal("", logBuf.String())
+			} else {
+				c.Contains(logBuf.String(), tc.log)
+			}
+		})
+	}
+}
+
 // TestLoadRejectsTrailingContent verifies that key and value lines with content after the closing quote are rejected
 // with a warning rather than truncated.
 func TestLoadRejectsTrailingContent(t *testing.T) {
@@ -113,7 +232,7 @@ func TestLoadRejectsTrailingContent(t *testing.T) {
 	defer func() { Dir = savedDir }()
 
 	content := "k:\"foo\" bar\n" + // trailing "bar" after the closing quote makes this an invalid key
-		"v:\"dropped\"\n" + // value for the rejected key; there is no live key, so it is discarded too
+		"v:\"dropped\"\n" + // value for the rejected key, discarded with it
 		"k:\"good\"\n" + // a well-formed pair that must still round-trip
 		"v:\"translated\"\n"
 	c.NoError(os.WriteFile(filepath.Join(dir, "trailing.i18n"), []byte(content), 0o600))
